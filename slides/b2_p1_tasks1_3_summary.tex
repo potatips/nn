@@ -7,6 +7,7 @@
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{xcolor}
+\usepackage{tikz}
 
 \usetheme{Madrid}
 \usecolortheme{teal}
@@ -14,8 +15,10 @@
 \setbeamertemplate{footline}[frame number]
 
 \definecolor{b2teal}{RGB}{15,118,110}
+\definecolor{b2slate}{RGB}{100,116,139}
 \definecolor{b2amber}{RGB}{217,119,6}
 \definecolor{b2red}{RGB}{220,38,38}
+\definecolor{b2indigo}{RGB}{99,102,241}
 
 \title[ICCV 2027 · B2 (P1 Tasks 1--3)]{B2 · Budgeted Predictive-Complement Representation}
 \subtitle{Tổng kết công việc đã hoàn thành: P1 Tasks 1--3 trên CPU (Nhánh \texttt{Khang})}
@@ -107,7 +110,7 @@
 % ------------------------------------------------------------------
 \begin{frame}{4. Task 2 · Failure Mode trên Simulator 2$\times$2}
   \begin{columns}[T]
-    \begin{column}{0.46\textwidth}
+    \begin{column}{0.45\textwidth}
       \begin{itemize}
         \item \textbf{Ví dụ trang 4} ($h=0, b=1, M=32, K=8$):
           \begin{itemize}
@@ -124,9 +127,51 @@
           \end{itemize}
       \end{itemize}
     \end{column}
-    \begin{column}{0.52\textwidth}
+    \begin{column}{0.53\textwidth}
       \centering
-      \includegraphics[width=\linewidth]{../outputs/figures/task2_failure_comparison.png}
+      \IfFileExists{../outputs/figures/task2_failure_comparison.png}{%
+        \includegraphics[width=\linewidth]{../outputs/figures/task2_failure_comparison.png}%
+      }{%
+        \IfFileExists{task2_failure_comparison.png}{%
+          \includegraphics[width=\linewidth]{task2_failure_comparison.png}%
+        }{%
+          \begin{tikzpicture}[scale=0.68]
+            % Axes (y in [0, 4.0] representing 0% to 100%)
+            \draw[->] (0,0) -- (9.8,0);
+            \draw[->] (0,0) -- (0,4.5) node[above,font=\scriptsize] {\%};
+            \foreach \y/\lbl in {0/0, 2/50, 4/100} {
+              \draw[gray!30] (0,\y) -- (9.6,\y);
+              \node[left,font=\tiny] at (0,\y) {\lbl};
+            }
+            \draw[b2red,dashed,thick] (0,2) -- (9.6,2);
+            % Bars: Pred-only (50.4, 100, 0), Rand (61.2, 85.8, 23.3), Norm (48.3, 100, 0), B2 (100, 100, 100)
+            % Group 1: Pred-only
+            \fill[b2teal] (0.4,0) rectangle (0.9,2.02); \node[above,font=\tiny] at (0.65,2.02) {50.4};
+            \fill[b2slate] (0.95,0) rectangle (1.45,4.0); \node[above,font=\tiny] at (1.2,4.0) {100};
+            \fill[b2amber] (1.5,0) rectangle (2.0,0.03); \node[above,font=\tiny] at (1.75,0.05) {0};
+            \node[below,font=\tiny,align=center] at (1.2,-0.1) {Pred-only};
+            % Group 2: Random Top-K
+            \fill[b2teal] (2.7,0) rectangle (3.2,2.45); \node[above,font=\tiny] at (2.95,2.45) {61.2};
+            \fill[b2slate] (3.25,0) rectangle (3.75,3.43); \node[above,font=\tiny] at (3.5,3.43) {85.8};
+            \fill[b2amber] (3.8,0) rectangle (4.3,0.93); \node[above,font=\tiny] at (4.05,0.93) {23.3};
+            \node[below,font=\tiny,align=center] at (3.5,-0.1) {Random};
+            % Group 3: Residual-norm
+            \fill[b2teal] (5.0,0) rectangle (5.5,1.93); \node[above,font=\tiny] at (5.25,1.93) {48.3};
+            \fill[b2slate] (5.55,0) rectangle (6.05,4.0); \node[above,font=\tiny] at (5.8,4.0) {100};
+            \fill[b2amber] (6.1,0) rectangle (6.6,0.03); \node[above,font=\tiny] at (6.35,0.05) {0};
+            \node[below,font=\tiny,align=center] at (5.8,-0.1) {Res-norm};
+            % Group 4: B2
+            \fill[b2teal] (7.3,0) rectangle (7.8,4.0); \node[above,font=\tiny] at (7.55,4.0) {100};
+            \fill[b2slate] (7.85,0) rectangle (8.35,4.0); \node[above,font=\tiny] at (8.1,4.0) {100};
+            \fill[b2amber] (8.4,0) rectangle (8.9,4.0); \node[above,font=\tiny] at (8.65,4.0) {100};
+            \node[below,font=\tiny,align=center] at (8.1,-0.1) {\textbf{B2}};
+            % Legend
+            \fill[b2teal] (0.4,4.8) rectangle (0.7,5.0); \node[right,font=\tiny] at (0.7,4.9) {Lo-Pred/Hi-Util};
+            \fill[b2slate] (3.4,4.8) rectangle (3.7,5.0); \node[right,font=\tiny] at (3.7,4.9) {Lo-Util};
+            \fill[b2amber] (5.7,4.8) rectangle (6.0,5.0); \node[right,font=\tiny] at (6.0,4.9) {Mismatch Recall};
+          \end{tikzpicture}%
+        }%
+      }%
     \end{column}
   \end{columns}
 \end{frame}
@@ -165,7 +210,43 @@
 
   \vspace{0.2em}
   \centering
-  \includegraphics[width=0.92\linewidth]{../outputs/figures/task3_paired_bootstrap_ci.png}
+  \IfFileExists{../outputs/figures/task3_paired_bootstrap_ci.png}{%
+    \includegraphics[width=0.92\linewidth]{../outputs/figures/task3_paired_bootstrap_ci.png}%
+  }{%
+    \IfFileExists{task3_paired_bootstrap_ci.png}{%
+      \includegraphics[width=0.92\linewidth]{task3_paired_bootstrap_ci.png}%
+    }{%
+      \begin{tikzpicture}[scale=0.82]
+        % Scale: x from -15 to +20 mapped to 0..10.5 (1 unit = 0.3cm, x0=4.5 is 0.0)
+        \draw[->] (0,0) -- (11.2,0) node[right,font=\tiny] {Pooled 95\% CI (B2 $-$ Control)};
+        \foreach \val/\xp in {-15/0, -10/1.5, -5/3.0, 0/4.5, 5/6.0, 10/7.5, 15/9.0} {
+          \draw (\xp,0) -- (\xp,-0.08) node[below,font=\tiny] {\val};
+        }
+        \draw[b2red,dashed,thick] (4.5,0) -- (4.5,2.7);
+        \draw[b2teal,dotted,thick] (4.8,0) -- (4.8,2.7);
+        % GO: [6.0, 13.0], pt=9.5 -> xp in [6.3, 8.4], pt=7.35
+        \node[left,font=\scriptsize] at (-0.1,2.2) {GO};
+        \draw[b2teal,line width=1.6pt] (6.3,2.2) -- (8.4,2.2);
+        \fill[b2teal] (7.35,2.2) circle (2.5pt);
+        \node[right,font=\scriptsize,b2teal] at (8.5,2.2) {\textbf{GO}};
+        % PIVOT: [-13.2, -6.3], pt=-9.8 -> xp in [0.54, 2.61], pt=1.56
+        \node[left,font=\scriptsize] at (-0.1,1.6) {PIVOT};
+        \draw[b2amber,line width=1.6pt] (0.54,1.6) -- (2.61,1.6);
+        \fill[b2amber] (1.56,1.6) circle (2.5pt);
+        \node[right,font=\scriptsize,b2amber] at (2.7,1.6) {\textbf{PIVOT}};
+        % INCONCLUSIVE: [-1.2, 17.5], pt=7.5 -> xp in [4.14, 9.75], pt=6.75
+        \node[left,font=\scriptsize] at (-0.1,1.0) {INCONCLUSIVE};
+        \draw[b2indigo,line width=1.6pt] (4.14,1.0) -- (9.75,1.0);
+        \fill[b2indigo] (6.75,1.0) circle (2.5pt);
+        \node[right,font=\scriptsize,b2indigo] at (9.85,1.0) {\textbf{INCONCLUSIVE}};
+        % NO-GO: [-4.4, 3.0], pt=-0.7 -> xp in [3.18, 5.4], pt=4.29
+        \node[left,font=\scriptsize] at (-0.1,0.4) {NO-GO ($G<5$)};
+        \draw[b2red,line width=1.6pt] (3.18,0.4) -- (5.4,0.4);
+        \fill[b2red] (4.29,0.4) circle (2.5pt);
+        \node[right,font=\scriptsize,b2red] at (5.5,0.4) {\textbf{NO-GO}};
+      \end{tikzpicture}%
+    }%
+  }%
 \end{frame}
 
 % ------------------------------------------------------------------
