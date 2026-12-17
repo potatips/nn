@@ -1,0 +1,207 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+
+\usetheme{Madrid}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\definecolor{b2teal}{RGB}{15,118,110}
+\definecolor{b2slate}{RGB}{100,116,139}
+\definecolor{b2amber}{RGB}{217,119,6}
+\definecolor{b2red}{RGB}{220,38,38}
+\definecolor{b2indigo}{RGB}{99,102,241}
+
+\title[ICCV 2027 · B2 (Ready-to-Run Check)]{B2 · Budgeted Predictive-Complement Representation}
+\subtitle{Ready-to-Run Check Trước Khi Đặt GPU Slot (Task 7)}
+\author{Thanh Toàn · Minh Tuấn · Hoàng Khang}
+\date{Tháng 12/2026}
+
+\begin{document}
+
+% ------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{1. Problem trong 2 câu}
+  \begin{block}{Tiếng Việt}
+    Khi một dấu hiệu bất ngờ nằm trong vùng bị che của video quyết định đáp án, bộ dự báo thuần túy bỏ sót tín hiệu đó, còn cách chọn các ô có sai số dự báo lớn nhất lại bị chuyển động nền vô ích đánh lừa nên tiêu tốn hạn mức biểu diễn cố định. B2 giải quyết bằng cách học chọn tối đa $K = 8$ ô phần dư $r_i = z_i - p_i$ dựa trên mức giảm loss thực tế của từng tác vụ qua hoán đổi ghép cặp ($\Delta_i$) trong đúng ngân sách $\mathbf{8{,}196\text{ bytes}}$ mỗi clip.
+  \end{block}
+
+  \vspace{0.4em}
+  \begin{block}{English}
+    When an unexpected masked cue determines the downstream answer, predictive-only representations miss it while error-norm Top-$K$ heuristics waste a fixed token budget on high-residual background distractors. B2 learns a lightweight slot allocator via paired swap supervision ($\Delta_i$) to replace at most $K = 8$ slots with task-useful residuals $r_i = z_i - p_i$ inside a strict $\mathbf{8{,}196}$-byte-per-clip bottleneck.
+  \end{block}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{2. Inference Diagram \& Chuỗi Tensor (\texttt{8,196 bytes/clip})}
+  \centering
+  \IfFileExists{../outputs/figures/task7_inference_and_train_only_diagram.png}{%
+    \includegraphics[width=0.96\linewidth,height=0.78\textheight,keepaspectratio]{../outputs/figures/task7_inference_and_train_only_diagram.png}%
+  }{%
+    \includegraphics[width=0.96\linewidth,height=0.78\textheight,keepaspectratio]{task7_inference_and_train_only_diagram.png}%
+  }
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{3. Train-Only Inputs \& Ranh giới Chống Rò Rỉ (Zero-Leakage Firewall)}
+  \begin{table}
+    \centering
+    \small
+    \begin{tabular}{@{}p{0.25\textwidth}p{0.40\textwidth}p{0.29\textwidth}@{}}
+      \toprule
+      \textbf{Vùng dữ liệu} & \textbf{Thành phần} & \textbf{Quy tắc truy cập} \\
+      \midrule
+      \textbf{Inference-Legal} & Clip gốc/mask, $z_i, p_i$ đóng băng, $r_i = z_i - p_i$, \texttt{task\_id}, bitmap slot & Hợp lệ ở \texttt{train}, \texttt{dev}, \texttt{test} \\
+      \midrule
+      \textbf{Train-Only} & Nhãn $y$, fold 0/1 ($600/600$), PCA-128 \& Ridge $P$ fit, 2-fold $D_{\text{ref}}$, mục tiêu $\Delta_i$ ($p \to r, p \to z$), optional dev $T$ & \textbf{Cấm} ở \texttt{test}; $D_{\text{ref}}$ chấm chéo fold \\
+      \midrule
+      \textbf{Never Model-Visible} & \texttt{scene\_id}, \texttt{predictability}, \texttt{utility}, $h, b, c$, tọa độ \texttt{marker\_bbox}, distractors & \textbf{Cấm} ở mọi split; chỉ dùng audit \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+
+  \vspace{0.3em}
+  \begin{itemize}
+    \item \textbf{Chứng minh rò rỉ:} Chia ngẫu nhiên theo dòng clip-query làm rò rỉ \textbf{97.37\%} (\texttt{1,149/1,180}) scene từ \texttt{test} sang \texttt{train}. Manifest \texttt{b2\_grouped\_split\_1200\_300\_400.json} bảo đảm \textbf{0} giao cắt giữa các split/fold; tập \texttt{test} khóa chặt tới sau Task 19.
+  \end{itemize}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{4. CPU Example Có Đáp Án (Tất định trên Tasks 1--6)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Kiến trúc \& Cue-Flip (\texttt{16} cặp)}
+        \begin{itemize}
+          \item \texttt{vjepa2\_1\_vit\_base\_384}: $86.83\text{M}$ params ($0$ train), $8\text{f}$ shape $(1,4,24,24,768) \to (1,32,768)$ trong $6.70\text{s}$ CPU, $\|z\|_2 = \sqrt{768} = 27.7128$.
+          \item \texttt{outside\_mask\_max\_diff} $= \mathbf{0.0}$; margin $\ge 20\text{ px}$.
+          \item Masked feature diff (Toy \& V-JEPA 2.1) $= \mathbf{0.0}$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \begin{block}{Swap $\Delta_i$, 4 Ô \& Byte-Budget}
+        \begin{itemize}
+          \item Trang 4 ($y=1, P_p=0.30, P_r=0.65$):
+            $\Delta_i = \ln(0.65/0.30) = \mathbf{0.773189888}$.
+          \item Dummy \texttt{[64, 32, 128]}: Allocator Huber $0.0150 \to 0.0041$, Decoder $100\%$ acc, max $8 \le K$.
+          \item 4 ô CPU: $G = 39.16$; \textcolor{b2red}{\texttt{Res-norm}}: $48.33$; \textcolor{b2teal}{\textbf{B2}}: $\mathbf{100.00}$ ($126.6\%$ recovery, $5.18$ slots).
+          \item Chuẩn FP16: $\mathbf{8{,}196\text{ B/clip}}$; Stress ($16,4$): $\mathbf{4{,}098\text{ B}}$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{5. Failure Case \& Bốn Bẫy Cần Kiểm Soát}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      \begin{block}{Failure Case Trang 4 (Distractor Hijack)}
+        \begin{itemize}
+          \item $h=0, b=1, M=32, K=8$.
+          \item \textbf{Cue slot \#7:} $\|r_7\|_2 = \mathbf{1.20}$, $\Delta_7 = +0.7732$.
+          \item \textbf{10 distractors:} $\|r_j\|_2 \in [4.10, 4.82]$, $\Delta_j = 0.0$.
+          \item \textcolor{b2red}{\texttt{Residual-norm}}: chọn 8 distractors $\Rightarrow$ $P=0.30$ (\textbf{FAIL}).
+          \item \textcolor{b2teal}{\textbf{B2}}: chọn slot \#7 $\Rightarrow$ $P=0.65$ (\textbf{PASS}).
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \begin{block}{Bẫy Rò Rỉ \& Câu Hỏi Mở \texttt{--calibrate}}
+        \begin{itemize}
+          \item \textbf{Naive split ($97.37\%$ leak):} Khóa bằng \texttt{scene\_id} manifest.
+          \item \textbf{Bitmap side-channel:} Bắt buộc \texttt{Payload Audit} (\texttt{Bitmap-only}, \texttt{Permuted}, \texttt{Exact-K}).
+          \item \textbf{Fixed-slot shortcut:} Marker di chuyển theo \texttt{scene\_id}.
+          \item \textcolor{b2amber}{\textbf{Cần thầy duyệt (\texttt{MinhTuan b244fdc}):}} $D_{\text{ref}}$ dừng sớm bỏ qua \texttt{task\_id} ($65\text{--}71\%$); train $30\text{ep}$ quá tự tin ($\Delta(c) = -0.713$). Bật \texttt{--calibrate} trên dev ($T \approx 3.7$) đưa $\Delta(c) \to -0.040$, query acc $\to \mathbf{97.5\%}$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{6. Config Plan Đã Khóa \& Phân Công Pilot}
+  \begin{table}
+    \centering
+    \small
+    \begin{tabular}{@{}ll@{}}
+      \toprule
+      \textbf{Thành phần} & \textbf{Cấu hình khóa trước GPU} \\
+      \midrule
+      Backbone & \texttt{vjepa2\_1\_vit\_base\_384} (\texttt{ema\_encoder}, frozen, $8\text{f}$; fallback $16\text{f}$ cho mọi baseline) \\
+      Mask \& Budget & Frames $4..7$, $[64, 320)^2$, pool $4\times 4$, PCA-$128$ + Ridge $P$, $M=32, K=8 \Rightarrow \mathbf{8{,}196\text{ B/clip}}$ \\
+      Grouped Split & $1{,}200$ train ($600/600$) / $300$ dev / $400$ test (sàn $800/200/300$ nếu thiếu GPU-h) \\
+      Optimizer & \texttt{AdamW}: dec $3\mathrm{e}{-4}$, alloc $1\mathrm{e}{-3}$, wd $1\mathrm{e}{-2}$, bs $64$, $30\text{ ep}$, patience $5$, Huber $\delta=1.0$ \\
+      Controls & \texttt{Predictive}, \texttt{Raw}, \texttt{Fixed/Rand/Norm}, \texttt{Learned raw/bottleneck}, \textbf{\texttt{Task-only}}, \texttt{Audit} \\
+      Seeds \& Bootstrap & Confirmatory seeds \textbf{17 \& 43}; Paired scene bootstrap $B = 2{,}000$ \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+
+  \vspace{0.2em}
+  \small \textbf{Phân công:} \textbf{Thanh Toàn} (ID 8,9,11,12,16,21: data, $z,p$) · \textbf{Minh Tuấn} (ID 13,14,15,17,22: $D_{\text{ref}}, \Delta$, B2) · \textbf{Hoàng Khang} (ID 10,18,19,20: GPU, controls, bootstrap).
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{7. Ngân Sách 100 GPU-Hours \& Khung Quyết Định GO/NO-GO}
+  \centering
+  \IfFileExists{../outputs/figures/task7_gpu_budget_and_gonogo.png}{%
+    \includegraphics[width=0.96\linewidth,height=0.78\textheight,keepaspectratio]{../outputs/figures/task7_gpu_budget_and_gonogo.png}%
+  }{%
+    \includegraphics[width=0.96\linewidth,height=0.78\textheight,keepaspectratio]{task7_gpu_budget_and_gonogo.png}%
+  }
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{8. Bảng Chi Tiết GO / PIVOT / INCONCLUSIVE / NO-GO \& Cổng Dừng Sớm}
+  \begin{table}
+    \centering
+    \small
+    \begin{tabular}{@{}p{0.18\textwidth}p{0.44\textwidth}p{0.31\textwidth}@{}}
+      \toprule
+      \textbf{Kết luận / Gate} & \textbf{Điều kiện định lượng} & \textbf{Hành động} \\
+      \midrule
+      \textbf{Pre-Pilot Gates} & Ngày 1--2: shape/cue-flip/VRAM $<22\text{GB}$, budget $\le 100\text{h}$. Ngày 4: full-obs probe $\ge 80\%$ BA & Sai bất kỳ cổng nào $\Rightarrow$ sửa hoặc \textbf{DỪNG} trước khi train lớn \\
+      \midrule
+      \textcolor{b2teal}{\textbf{GO}} & Cả 2 seed: $G \ge 5$, Rec $\ge 30\%$, B2 $-$ ctrl $\ge 1$, pooled 95\% CI $> 0$, lo-util drop $\le 1$, audit sạch & Mở P5: TAP-Vid-DAVIS, native predictor, backbone 2 \\
+      \midrule
+      \textcolor{b2amber}{\textbf{PIVOT}} & $G \ge 5$ nhưng \texttt{Task-only} / \texttt{Learned raw} / \texttt{Bottleneck} ngang/thắng B2, hoặc gain do bitmap & Thu hẹp claim hoặc chuyển thành bài diagnostic \\
+      \midrule
+      \textcolor{b2indigo}{\textbf{INCONCLUSIVE}} & Điểm trung bình dương nhưng pooled 95\% CI cắt qua $0$ & Tăng quy mô $800/200/300 \to 1200/300/400$ \\
+      \midrule
+      \textcolor{b2red}{\textbf{NO-GO}} & $G < 5$, full-obs probe $< 80\%$, rò rỉ mask, hoặc oracle headroom $= 0$ & \textbf{DỪNG đề tài B2} ngay lập tức \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{9. Checklist Xin Thầy Duyệt Để Đặt GPU Slot}
+  \begin{block}{Trạng thái Readiness trước khi mở khóa Task 8 (Pilot Ngày 1)}
+    \begin{enumerate}
+      \item \textbf{Problem 2 câu, Inference diagram \& Train-only firewall:} Đã khóa và kiểm chứng \texttt{0} rò rỉ.
+      \item \textbf{Notebook CPU Readiness (Task 6) \& CPU Example (Task 7):} Đã chạy sạch \texttt{100\%} trên CPU + sẵn sàng 1-click Google Colab.
+      \item \textbf{Failure case, Config 100 GPU-h \& Bảng GO/NO-GO:} Đã khóa ngưỡng, phân công và kiểm thử tự động trên \texttt{potatips/nn}.
+    \end{enumerate}
+  \end{block}
+
+  \vspace{0.3em}
+  \begin{alertblock}{2 Điểm Xin Thầy Chốt Trong Buổi Họp}
+    \begin{itemize}
+      \item \textbf{(1) Phê duyệt đặt GPU slot} theo lộ trình trần \textbf{100 GPU-hours} (chặng Ngày 1--2: $8\text{h}$).
+      \item \textbf{(2) Chốt tùy chọn \texttt{--calibrate} ($T \approx 3.7$) cho $D_{\text{ref}}$} ở Task 14 dựa trên kết quả T4 Colab của Minh Tuấn (\texttt{MinhTuan/b244fdc}).
+    \end{itemize}
+  \end{alertblock}
+\end{frame}
+
+\end{document}

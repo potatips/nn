@@ -1,10 +1,13 @@
 # Báo cáo Task 4 & Task 6 · Notebook CPU Readiness B2 & Kiểm chứng Kiến trúc V-JEPA 2.1
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/potatips/nn/blob/Khang/notebooks/task6_cpu_readiness_b2.ipynb)
+
 - **Mapping bảng tính `Research-ICCV2027`:** `Tasks` ID `4` (Architecture verification `vjepa2_1_vit_base_384`) & ID `6` (`Notebook CPU Readiness B2`)
+- **Chạy 1-click trên Google Colab (CPU runtime):** Cell 1 của notebook tự động kiểm tra thư mục cục bộ và fallback sang clone nhánh `Khang` của `potatips/nn` khi chạy trên Colab — chỉ cần bấm **Runtime → Run all** (không cần GPU).
 - **Mã nguồn, Notebook, Kiểm thử & Hình ảnh:**
   - Task 4 Architecture Module: [`task4_vjepa21_arch.py`](../src/b2_foundations/task4_vjepa21_arch.py)
   - Task 6 Readiness Module: [`task6_cpu_readiness.py`](../src/b2_foundations/task6_cpu_readiness.py)
-  - Notebook đã chạy in-place trên CPU: [`task6_cpu_readiness_b2.ipynb`](../notebooks/task6_cpu_readiness_b2.ipynb)
+  - Notebook đã chạy in-place trên CPU (13 cells + checklist PASS/FAIL): [`task6_cpu_readiness_b2.ipynb`](../notebooks/task6_cpu_readiness_b2.ipynb) ([Google Drive ID 6](https://drive.google.com/file/d/14aQOhuG_KbQ4CsUlxnPu3eFhRSbmcuKv/view?usp=drivesdk))
   - Kiểm thử đơn vị: [`test_task4_vjepa21_arch.py`](../tests/test_task4_vjepa21_arch.py), [`test_task6_cpu_readiness.py`](../tests/test_task6_cpu_readiness.py)
   - Hình vẽ xác minh: [`task4_vjepa21_feature_map_8f.png`](../outputs/figures/task4_vjepa21_feature_map_8f.png), [`task6_renderer_cue_flip.png`](../outputs/figures/task6_renderer_cue_flip.png)
 
@@ -110,4 +113,17 @@
 
 Chạy lệnh `PYTHONPATH=src /home/antigravity/.venvs/nn/bin/pytest -v`:
 - **Tổng số test:** `19/19 PASSED` trong `157.47s (0:02:37)` (`test_task1_pipeline.py`: 5, `test_task2_experiments.py`: 4, `test_task3_metrics.py`: 4, `test_task4_vjepa21_arch.py`: 3, `test_task6_cpu_readiness.py`: 3).
+
+---
+
+## 6. Checklist Tổng hợp Cuối Notebook (Cell 12)
+
+Cell cuối của [`task6_cpu_readiness_b2.ipynb`](../notebooks/task6_cpu_readiness_b2.ipynb) tự động kiểm khẳng 6 điều kiện sau và khẳng định `OVERALL TASK 6 CPU READINESS: PASS (READY FOR TASK 7 TEACHER CHECK)`:
+1. `DraftB2ClipRenderer` 128-clip smoke batch `(128, 3, 8, 384, 384)` cân bằng `h = 64/128`, `b = 64/128`.
+2. `Exact Cue-Flip Check` (`16` cặp, `outside_mask_max_diff == 0.0`, Toy & V-JEPA 2.1 `masked_feature_max_diff <= 1e-5`, `min_marker_margin_px >= 16`).
+3. Bảng 4 ô `2×2`: `G >= 5.0`, `B2 gap recovery >= 30%`, `Residual-norm Top-K` thất bại trên `Lo-Pred/Hi-Util` (`< 60.0`), `B2` đạt `>= 90.0`.
+4. Phép hoán đổi trang 4 (`Δ = ln(0.65/0.30) = 0.773189888`), failure case trang 4, dummy `[64, 32, 128]` (`max_selected_slots <= 8`, Huber & BCE loss giảm).
+5. Byte-Budget (`8,196 B/clip` chuẩn FP16, `4,098 B/clip` stress test) & 4 kịch bản Paired Bootstrap (`GO / PIVOT / INCONCLUSIVE / NO-GO`).
+6. Phụ lục Task 4 (`vjepa2_1_vit_base_384` `86,833,152` params, `0` trainable, 8f & 16f trace PASS).
+
 
