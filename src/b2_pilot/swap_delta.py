@@ -21,6 +21,10 @@ both inputs stay within the budget: 7 residual slots, then 8.
 The decoder is B2TaskDecoder from b2_foundations (2 layers, width 128, 4 heads, FFN 256). Its
 slot-type bit is 1 for a slot holding r and 0 for a slot holding a full vector (p, or z in
 raw-only inputs).
+
+Optional calibration (not in the proposal, off by default): after training, one temperature T is
+fit on dev data and every logit is divided by T. Delta is a difference of two losses, so a decoder
+that is more confident than it should be inflates |Delta|.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from b2_foundations.task1_toy_pipeline import B2TaskDecoder
@@ -42,6 +47,7 @@ TYPE_FULL = 0  # slot holds p, or z in raw-only inputs
 TYPE_RESIDUAL = 1  # slot holds r
 
 MODE_PREDICTIVE, MODE_RAW, MODE_REPLACE = 0, 1, 2
+MODE_NAMES = {MODE_PREDICTIVE: "predictive", MODE_RAW: "raw", MODE_REPLACE: "replace"}
 
 SOURCE_NORM, SOURCE_UNIFORM, SOURCE_FILL = 0, 1, 2
 SOURCE_NAMES = {SOURCE_NORM: "norm", SOURCE_UNIFORM: "uniform", SOURCE_FILL: "fill"}
@@ -59,6 +65,8 @@ class RefDecoderConfig:
     max_epochs: int = 30
     patience: int = 5
     seed: int = 17
+    early_stop: bool = True  # stop on dev BCE with `patience` (needs val)
+    calibrate: bool = False  # fit a temperature on dev after training (needs val); not in the proposal
 
 
 def grouped_folds(scene_ids: Sequence[str], seed: int = 17) -> torch.Tensor:
@@ -90,22 +98,68 @@ def sample_reference_inputs(
     return x, replaced.float()
 
 
+def _logits(
+    decoder: nn.Module,
+    x: torch.Tensor,
+    slot_type: torch.Tensor,
+    task_id: torch.Tensor,
+    batch_size: int = 512,
+) -> torch.Tensor:
+    with torch.no_grad():
+        return torch.cat(
+            [
+                decoder(x[s : s + batch_size], slot_type[s : s + batch_size], task_id[s : s + batch_size]).squeeze(-1)
+                for s in range(0, x.shape[0], batch_size)
+            ]
+        )
+
+
 def _mean_bce(
-    decoder: B2TaskDecoder,
+    decoder: nn.Module,
     x: torch.Tensor,
     slot_type: torch.Tensor,
     task_id: torch.Tensor,
     y: torch.Tensor,
     batch_size: int = 512,
 ) -> float:
-    total = 0.0
-    with torch.no_grad():
-        for s in range(0, x.shape[0], batch_size):
-            logits = decoder(x[s : s + batch_size], slot_type[s : s + batch_size], task_id[s : s + batch_size])
-            total += F.binary_cross_entropy_with_logits(
-                logits.squeeze(-1), y[s : s + batch_size], reduction="sum"
-            ).item()
-    return total / max(x.shape[0], 1)
+    logits = _logits(decoder, x, slot_type, task_id, batch_size)
+    return F.binary_cross_entropy_with_logits(logits, y).item()
+
+
+class TemperatureScaled(nn.Module):
+    """A frozen decoder whose logits are divided by a temperature fit on dev data."""
+
+    def __init__(self, decoder: nn.Module, temperature: float):
+        super().__init__()
+        self.decoder = decoder
+        self.register_buffer("temperature", torch.tensor(float(temperature)))
+
+    def forward(self, slot_vectors: torch.Tensor, slot_type_mask: torch.Tensor, task_id: torch.Tensor) -> torch.Tensor:
+        return self.decoder(slot_vectors, slot_type_mask, task_id) / self.temperature
+
+
+def fit_temperature(
+    decoder: nn.Module,
+    x: torch.Tensor,
+    slot_type: torch.Tensor,
+    task_id: torch.Tensor,
+    y: torch.Tensor,
+    batch_size: int = 512,
+) -> float:
+    """Return the temperature T > 0 that minimises the BCE of logits / T on the given (dev) inputs."""
+    logits = _logits(decoder, x, slot_type, task_id, batch_size).detach().cpu().double()
+    target = y.detach().cpu().double()
+    log_t = torch.zeros(1, dtype=torch.float64, requires_grad=True)
+    opt = torch.optim.LBFGS([log_t], lr=0.5, max_iter=200, line_search_fn="strong_wolfe")
+
+    def closure() -> torch.Tensor:
+        opt.zero_grad()
+        loss = F.binary_cross_entropy_with_logits(logits / log_t.exp(), target)
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    return float(log_t.detach().exp().clamp(0.05, 20.0))
 
 
 def train_reference_decoder(
@@ -116,13 +170,17 @@ def train_reference_decoder(
     cfg: RefDecoderConfig = RefDecoderConfig(),
     val: Optional[Dict[str, torch.Tensor]] = None,
     device: str = "cpu",
-) -> Tuple[B2TaskDecoder, Dict[str, List[float]]]:
+) -> Tuple[nn.Module, Dict[str, List[float]]]:
     """Fit one reference decoder with BCE on mixed inputs, then freeze it.
 
-    `val` (keys p, r, task_id, y) enables early stopping with `cfg.patience`; its mixed inputs are
-    drawn once so the validation loss is comparable across epochs. Without `val` the decoder
-    trains for `cfg.max_epochs`.
+    `val` (keys p, r, task_id, y) is dev data. Its mixed inputs are drawn once, so the dev loss is
+    comparable across epochs. With `cfg.early_stop` training stops after `cfg.patience` epochs
+    without improvement and keeps the best epoch; otherwise it runs `cfg.max_epochs`. With
+    `cfg.calibrate` a temperature is fit on the same dev inputs and the returned decoder is a
+    TemperatureScaled wrapper.
     """
+    if cfg.calibrate and val is None:
+        raise ValueError("cfg.calibrate needs dev data (val)")
     dev = torch.device(device)
     p, r, task_id, y = p.to(dev), r.to(dev), task_id.to(dev), y.float().to(dev)
     n, m, d = p.shape
@@ -140,7 +198,7 @@ def train_reference_decoder(
         vx, vt = sample_reference_inputs(vp, vr, cfg.k_max, torch.Generator().manual_seed(cfg.seed + 1))
         val_inputs = (vx, vt, val["task_id"].to(dev), val["y"].float().to(dev))
 
-    history: Dict[str, List[float]] = {"train_bce": [], "val_bce": []}
+    history: Dict[str, List[float]] = {"train_bce": [], "val_bce": [], "temperature": []}
     best_val, best_state, bad_epochs = float("inf"), None, 0
     for _ in range(cfg.max_epochs):
         decoder.train()
@@ -161,6 +219,8 @@ def train_reference_decoder(
             decoder.eval()
             v = _mean_bce(decoder, *val_inputs)
             history["val_bce"].append(v)
+            if not cfg.early_stop:
+                continue
             if v < best_val - 1e-4:
                 best_val, best_state, bad_epochs = v, copy.deepcopy(decoder.state_dict()), 0
             else:
@@ -173,6 +233,10 @@ def train_reference_decoder(
     decoder.eval()
     for prm in decoder.parameters():
         prm.requires_grad_(False)
+    if cfg.calibrate:
+        temperature = fit_temperature(decoder, *val_inputs)
+        history["temperature"].append(temperature)
+        return TemperatureScaled(decoder, temperature).eval(), history
     return decoder, history
 
 
@@ -213,7 +277,7 @@ def pick_background(num_slots: int, candidate: int, k_max: int, generator: torch
 
 @torch.no_grad()
 def compute_swap_deltas(
-    decoder: B2TaskDecoder,
+    decoder: nn.Module,
     p: torch.Tensor,
     r: torch.Tensor,
     task_id: torch.Tensor,
@@ -284,7 +348,7 @@ def cross_fitted_swap_deltas(
     val: Optional[Dict[str, torch.Tensor]] = None,
     n_cand: int = 8,
     device: str = "cpu",
-) -> Tuple[Dict[str, torch.Tensor], Dict[int, B2TaskDecoder], Dict[int, Dict[str, List[float]]]]:
+) -> Tuple[Dict[str, torch.Tensor], Dict[int, nn.Module], Dict[int, Dict[str, List[float]]]]:
     """Fit a reference decoder on each fold and score the rows of the other fold.
 
     Returns the Delta table for all rows (as in compute_swap_deltas, plus `scored_by`: the fold the
@@ -296,7 +360,7 @@ def cross_fitted_swap_deltas(
 
     n = p.shape[0]
     table: Dict[str, torch.Tensor] = {}
-    decoders: Dict[int, B2TaskDecoder] = {}
+    decoders: Dict[int, nn.Module] = {}
     histories: Dict[int, Dict[str, List[float]]] = {}
     scored_by = torch.full((n,), -1, dtype=torch.long)
 
@@ -321,6 +385,82 @@ def cross_fitted_swap_deltas(
 
     table["scored_by"] = scored_by
     return table, decoders, histories
+
+
+def mode_inputs(
+    p: torch.Tensor, r: torch.Tensor, mode: int, k_max: int, generator: torch.Generator
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Put every row in one input kind: predictive-only, raw-only, or 1..K random slots replaced by r."""
+    n, m, _ = p.shape
+    if mode == MODE_PREDICTIVE:
+        return p, torch.zeros(n, m, device=p.device)
+    if mode == MODE_RAW:
+        return p + r, torch.zeros(n, m, device=p.device)
+    k = torch.randint(1, k_max + 1, (n,), generator=generator)
+    rank = torch.rand(n, m, generator=generator).argsort(dim=1).argsort(dim=1)
+    replaced = (rank < k[:, None]).to(p.device)
+    return torch.where(replaced[..., None], r, p), replaced.float()
+
+
+def expected_calibration_error(logits: torch.Tensor, y: torch.Tensor, n_bins: int = 10) -> float:
+    """Gap between confidence and accuracy, averaged over 10 confidence bins (0 = calibrated)."""
+    prob = torch.sigmoid(logits.float())
+    conf = torch.maximum(prob, 1.0 - prob)
+    correct = ((prob > 0.5).float() == y.float()).float()
+    bins = ((conf - 0.5) * 2 * n_bins).long().clamp(0, n_bins - 1)
+    ece = 0.0
+    for b in range(n_bins):
+        sel = bins == b
+        if sel.any():
+            ece += float(sel.float().mean()) * abs(float(conf[sel].mean()) - float(correct[sel].mean()))
+    return ece
+
+
+def reference_diagnostics(
+    decoder: nn.Module,
+    val: Dict[str, torch.Tensor],
+    k_max: int = 8,
+    seed: int = 0,
+    device: str = "cpu",
+) -> Dict[str, Dict[str, float]]:
+    """Dev BCE, accuracy and calibration error (ECE) of a frozen decoder, per input kind."""
+    dev = torch.device(device)
+    decoder = decoder.to(dev).eval()
+    p, r = val["p"].to(dev), val["r"].to(dev)
+    task_id, y = val["task_id"].to(dev), val["y"].float().to(dev)
+    gen = torch.Generator().manual_seed(seed)
+    out: Dict[str, Dict[str, float]] = {}
+    for mode, name in MODE_NAMES.items():
+        x, slot_type = mode_inputs(p, r, mode, k_max, gen)
+        logits = _logits(decoder, x, slot_type, task_id)
+        out[name] = {
+            "bce": F.binary_cross_entropy_with_logits(logits, y).item(),
+            "acc": ((logits > 0).float() == y).float().mean().item(),
+            "ece": expected_calibration_error(logits.cpu(), y.cpu()),
+        }
+    return out
+
+
+def query_probe_fake(decoder: nn.Module, data: Dict[str, Any], device: str = "cpu") -> Dict[str, float]:
+    """Does the decoder read the query? Fake data only.
+
+    Rows that ask c get p in every slot except the cue slot, which holds r (r there carries b, not
+    c). A decoder that reads the query answers c from the context slot; one that ignores the query
+    answers b. Returns accuracy against c and agreement with b (b of the same clip is one row up).
+    """
+    dev = torch.device(device)
+    rows = (data["task_id"] == 1).nonzero().squeeze(-1)
+    cue = data["cue_slot"]
+    x = data["p"][rows].clone()
+    x[:, cue] = data["r"][rows, cue]
+    slot_type = torch.zeros(x.shape[:2])
+    slot_type[:, cue] = float(TYPE_RESIDUAL)
+    logits = _logits(decoder.to(dev).eval(), x.to(dev), slot_type.to(dev), data["task_id"][rows].to(dev))
+    pred = (logits > 0).float().cpu()
+    return {
+        "acc_c": float((pred == data["y"][rows]).float().mean()),
+        "agree_b": float((pred == data["y"][rows - 1]).float().mean()),
+    }
 
 
 def delta_records(table: Dict[str, torch.Tensor], row_ids: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
@@ -385,19 +525,24 @@ def main() -> None:
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--csv", default=None, help="optional path to save the Delta table")
     ap.add_argument("--no-early-stop", action="store_true", help="train every reference decoder for max_epochs")
+    ap.add_argument("--calibrate", action="store_true", help="fit a temperature on dev after training (not in the proposal)")
     args = ap.parse_args()
 
     train = make_fake_slots(n_clips=args.n_clips, seed=17)
     dev = make_fake_slots(n_clips=max(args.n_clips // 4, 50), seed=18)
     fold = grouped_folds(train["scene_id"])
-    val = None if args.no_early_stop else {k: dev[k] for k in ("p", "r", "task_id", "y")}
-    table, _, hist = cross_fitted_swap_deltas(
-        train["p"], train["r"], train["task_id"], train["y"], fold, val=val, device=args.device,
+    val = {k: dev[k] for k in ("p", "r", "task_id", "y")}
+    cfg = RefDecoderConfig(early_stop=not args.no_early_stop, calibrate=args.calibrate)
+    table, decoders, hist = cross_fitted_swap_deltas(
+        train["p"], train["r"], train["task_id"], train["y"], fold, cfg=cfg, val=val, device=args.device,
     )
     for f, h in hist.items():
-        best_val = f"{min(h['val_bce']):.3f}" if h["val_bce"] else "-"
-        print(f"ref decoder fit on fold {f}: epochs={len(h['train_bce'])} "
-              f"train_bce={h['train_bce'][-1]:.3f} best_val_bce={best_val}")
+        temp = f"{h['temperature'][0]:.2f}" if h["temperature"] else "1 (off)"
+        diag = reference_diagnostics(decoders[f], val, k_max=cfg.k_max, device=args.device)
+        probe = query_probe_fake(decoders[f], dev, device=args.device)
+        print(f"ref decoder fit on fold {f}: epochs={len(h['train_bce'])} train_bce={h['train_bce'][-1]:.3f} T={temp}")
+        print("  dev bce/ece: " + "  ".join(f"{k} {v['bce']:.3f}/{v['ece']:.3f}" for k, v in diag.items())
+              + f" | query probe: acc_c={probe['acc_c']:.3f} agree_b={probe['agree_b']:.3f}")
     print(f"{'query/slots':<22}{'n':>6}{'mean delta':>12}")
     for name, s in summarize_fake(table, train).items():
         print(f"{name:<22}{s['n']:>6}{s['mean_delta']:>12.3f}")
