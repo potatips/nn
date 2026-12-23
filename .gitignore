@@ -9,3 +9,6 @@ venv/
 .DS_Store
 *.pt
 *.pth
+data/
+*.parquet
+*.mp4
