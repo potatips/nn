@@ -52,3 +52,73 @@ def make_fake_slots(
         "context_slot": context_slot,
         "distractor_slots": dist,
     }
+
+
+def make_toy_manifest(n_train: int = 400, n_dev: int = 200, seed: int = 2027) -> Dict[str, Any]:
+    """A small split manifest with the same row schema as manifests/b2_grouped_split_*.json.
+
+    Each scene has a hint h, a signal c, and two clips: high predictability (b = h in 90% of
+    scenes) and low predictability (b independent of h). Each clip has one row per query.
+    """
+    g = torch.Generator().manual_seed(seed)
+    rows = []
+    for k in range(n_train + n_dev):
+        split = "train" if k < n_train else "dev"
+        h, c, b_low = (int(v) for v in torch.randint(0, 2, (3,), generator=g))
+        b_high = h if float(torch.rand((), generator=g)) < 0.9 else 1 - h
+        scene = f"scene_{k:04d}"
+        for pred, b in (("high", b_high), ("low", b_low)):
+            for util in ("high", "low"):
+                rows.append(
+                    {
+                        "row_id": f"{scene}_{pred}_{util}",
+                        "clip_id": f"{scene}_{pred}",
+                        "scene_id": scene,
+                        "split": split,
+                        "fold": k % 2,
+                        "predictability": pred,
+                        "utility": util,
+                        "h": h,
+                        "b": b,
+                        "c": c,
+                        "label": b if util == "high" else c,
+                    }
+                )
+    return {"schema_version": "toy", "rows": rows}
+
+
+def make_fake_clip_features(
+    h: torch.Tensor,
+    b: torch.Tensor,
+    c: torch.Tensor,
+    num_slots: int = 32,
+    dim: int = 128,
+    hint_slot: int = 2,
+    signal_slot: int = 9,
+    cue_slot: int = 5,
+    signal: float = 1.5,
+    marker: float = 1.5,
+    leak: float = 0.0,
+    signal_dims: int = 16,
+    residual_noise: float = 0.3,
+    seed: int = 17,
+) -> Dict[str, torch.Tensor]:
+    """Fake per-clip z and p with known content, to check the task-13 probes.
+
+    p (what the context predicts) holds the hint h in p[hint_slot] and the signal c in
+    p[signal_slot]. The marker b is only in the residual r[cue_slot] with strength `marker`,
+    and z = p + r. leak > 0 also puts b into p[cue_slot], like a mask that lets the marker through.
+    """
+    g = torch.Generator().manual_seed(seed)
+    n = h.shape[0]
+
+    def pm(v: torch.Tensor) -> torch.Tensor:
+        return (2.0 * v.float() - 1.0)[:, None]
+
+    p = torch.randn(n, num_slots, dim, generator=g)
+    r = residual_noise * torch.randn(n, num_slots, dim, generator=g)
+    p[:, hint_slot, :signal_dims] += signal * pm(h)
+    p[:, signal_slot, :signal_dims] += signal * pm(c)
+    p[:, cue_slot, :signal_dims] += leak * pm(b)
+    r[:, cue_slot, :signal_dims] += marker * pm(b)
+    return {"p": p, "z": p + r}
