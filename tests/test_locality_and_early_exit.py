@@ -190,3 +190,64 @@ def test_notebook_cell10_resnorm_runs_cleanly_on_synthetic_bundle():
     exec(cell10_src, ns)
     assert "resnorm_hard" in ns and "block_03" in ns["resnorm_hard"]
     assert 0.0 <= ns["resnorm_hard"]["block_03"]["recall_top8_pct"] <= 100.0
+
+
+def test_notebook_cell12_minority_renderer_and_step1_norms():
+    nb = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
+    cell10_src = "".join(next(c["source"] for c in nb["cells"] if c.get("id") == "b2_loc_cell_10"))
+    cell12_src = "".join(next(c["source"] for c in nb["cells"] if c.get("id") == "b2_loc_cell_12"))
+    ast.parse(cell12_src)
+
+    # Extract function and class definitions from Cell 12 without triggering full GPU sweep
+    prefix_src = cell12_src.split("# --- BƯỚC 1: 0 lượt V-JEPA thêm ---")[0]
+    class_src = cell12_src.split("class MinorityDistractorB2Renderer")[1].split("@torch.no_grad()")[0]
+    class_src = "class MinorityDistractorB2Renderer" + class_src
+
+    ns = {
+        "__builtins__": __builtins__,
+        "Any": __import__("typing").Any,
+        "Dict": __import__("typing").Dict,
+        "List": __import__("typing").List,
+        "Sequence": __import__("typing").Sequence,
+        "Union": __import__("typing").Union,
+        "math": __import__("math"),
+        "np": np,
+        "torch": torch,
+        "LocalityB2ClipRenderer": LocalityB2ClipRenderer,
+        "PATCH_ALIGNED_MARKER_START": (96, 144, 224, 272),
+        "_scene_seed": __import__("b2_foundations.locality_renderer", fromlist=["_scene_seed"])._scene_seed,
+        "_get_distractor_slots_32": None,
+    }
+    exec(cell10_src.split("def evaluate_resnorm_topk_sweep")[0], ns)
+    exec(prefix_src, ns)
+    exec(class_src, ns)
+
+    r_base = LocalityB2ClipRenderer(mode="baseline", base_seed=2027)
+    r_min = ns["MinorityDistractorB2Renderer"](n_distractors=5, marker_amp=0.14, base_seed=2027)
+    chk = verify_locality_renderer_cue_flip(r_min, n_pairs=6)
+    assert chk["outside_mask_max_diff"] == 0.0
+    assert chk["slice1_frame4_5_max_diff"] == 0.0
+    assert chk["distractor_max_diff"] == 0.0
+    assert chk["masked_clip_max_diff"] == 0.0
+    assert chk["marker_mean_rgb_shift"] < 1e-4
+
+    lay = r_min.get_layout("dv_000")
+    assert lay["n_distractors"] == 5
+    mc_b = apply_center_pixel_mask(r_base.render_clip("shared_min", 1, 0, 1).unsqueeze(0), (4, 20, 4, 20), 4, 16)
+    mc_m = apply_center_pixel_mask(r_min.render_clip("shared_min", 1, 1, 1).unsqueeze(0), (4, 20, 4, 20), 4, 16)
+    assert float((mc_b - mc_m).abs().max().item()) == 0.0
+
+    rng = np.random.default_rng(17)
+    dev_scenes = [{"scene_id": f"dv_{i:03d}"} for i in range(6)]
+    mkr_dv = np.array([r_min.get_layout(s["scene_id"])["marker_slot_slice2"] for s in dev_scenes], dtype=np.int64)
+    bundle = {
+        "block_03": {
+            "r_pca_dv": rng.normal(0, 0.2, size=(6, 32, 128)).astype(np.float32),
+            "z_tho_dv": rng.normal(0, 0.2, size=(6, 32, 768)).astype(np.float32),
+        }
+    }
+    stats = ns["measure_slot_group_norms"](bundle, {"marker_slot": mkr_dv, "scene_idx": np.arange(6)}, r_min, dev_scenes, ("block_03",))
+    assert stats["block_03"]["r_marker"] > 0.0
+    assert stats["block_03"]["r_empty"] > 0.0
+    assert stats["block_03"]["r_distractor"] > 0.0
+
