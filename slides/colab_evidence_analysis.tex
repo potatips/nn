@@ -1,0 +1,601 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage[no-math]{fontspec}
+  \setsansfont{Arial}
+  \setmonofont{Menlo}
+\fi
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.22}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+
+\usetheme{Madrid}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\definecolor{b2teal}{RGB}{15,118,110}
+\definecolor{b2blue}{RGB}{21,101,192}
+\definecolor{b2red}{RGB}{211,47,47}
+\definecolor{b2orange}{RGB}{239,108,0}
+\definecolor{b2purple}{RGB}{106,27,154}
+\definecolor{b2green}{RGB}{46,125,50}
+\definecolor{b2cyan}{RGB}{0,131,143}
+\definecolor{b2slate}{RGB}{100,116,139}
+
+\usecolortheme[named=b2teal]{structure}
+
+\title[ICCV 2027 · B2 (Locality Probe)]{B2 · Phân tích Hiện tượng Lan Thông tin \& Tính cục bộ}
+\subtitle{Chẩn đoán theo độ sâu (\texttt{PatchEmbed} -- \texttt{Block 12}) và Kiểm chứng \texttt{Residual-norm Top-8}}
+\author{Quý Toàn · Minh Tuấn · Hoàng Khang}
+\date{24/12/2026}
+
+\begin{document}
+
+% ------------------------------------------------------------------
+% Slide 1: Title
+% ------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 2: Initial Problem from USER-IMG-08 (Redrawn Vector Chart + Table)
+% ------------------------------------------------------------------
+\begin{frame}{1. Vấn đề Ban đầu: Tín hiệu marker $b$ lan ra khắp 32 ô}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          xbar,
+          width=0.95\linewidth,
+          height=0.66\textheight,
+          bar width=7.5pt,
+          xmin=40, xmax=102,
+          xlabel={\scriptsize Balanced Accuracy trên dev LoP (\%)},
+          ytick={0,1,2,3,4},
+          yticklabels={Cố định TB,Cả 32 slot,Lát 1 (f4--5),Cùng lát khác,Phủ marker},
+          yticklabel style={font=\scriptsize},
+          xticklabel style={font=\scriptsize},
+          xmajorgrids=true,
+          grid style={dashed,gray!30},
+          nodes near coords,
+          nodes near coords style={font=\tiny\bfseries, anchor=east, color=white, xshift=-2pt},
+          every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=1},
+          legend style={at={(0.5,1.14)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+          enlarge y limits=0.18,
+        ]
+          \addplot[fill=b2slate!80, draw=b2slate] coordinates {
+            (100.0,0) (100.0,1) (100.0,2) (100.0,3) (100.0,4)
+          };
+          \addplot[fill=b2blue!85, draw=b2blue] coordinates {
+            (99.9,0) (100.0,1) (100.0,2) (99.3,3) (100.0,4)
+          };
+          \legend{\texttt{[z\_tho]}, \texttt{[r\_pca]}}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{4pt}
+      \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Nhóm ô đọc $b$} & \textbf{\texttt{[z\_tho]}} & \textbf{\texttt{[r\_pca]}} \\
+        \midrule
+        Slot phủ marker (1 slot)   & $100.0$ & $100.0$ \\
+        Slot cùng lát, khác (15)   & $100.0$ & $99.3$  \\
+        Slot lát 1 (frame 4--5, 16) & $100.0$ & $100.0$ \\
+        Cả 32 slot                 & $100.0$ & $100.0$ \\
+        Vị trí cố định (min / max) & $100.0 / 100.0$ & $99.4 / 100.0$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.6em}
+      \begin{block}{Hệ quả với bài toán chọn ô}
+        \footnotesize
+        \begin{itemize}
+          \item Marker $b$ chỉ nằm ở đúng \textbf{1 ô} tại lát 2, nhưng các ô không chứa marker (kể cả lát 1 frame 4--5) vẫn đọc được $b$ tới \textbf{$99.3\%$--$100.0\%$}.
+          \item Chọn bất kỳ ô cố định nào cũng đạt $\approx 100\%$ $\Rightarrow$ bài toán chọn ô mất headroom, cần truy vết xem thông tin bắt đầu lan từ \texttt{Block} nào.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 3: Experimental Setup & Measurement Protocol
+% ------------------------------------------------------------------
+\begin{frame}{2. Thiết lập Thí nghiệm \& Cách Đo theo Độ sâu}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Cấu trúc 32 slot vùng che (4 frame cuối)}
+        \centering
+        \begin{tikzpicture}[scale=0.82, every node/.style={font=\scriptsize}]
+          \draw[fill=gray!12, draw=b2slate, rounded corners=2pt] (0,0) rectangle (2.6,2.1);
+          \node[font=\scriptsize\bfseries] at (1.3,1.82) {Lát 1 (frame 4--5)};
+          \foreach \x in {0,1,2,3} {
+            \foreach \y in {0,1,2,3} {
+              \draw[fill=white, draw=gray!60] (0.45+\x*0.42, 0.18+\y*0.35) rectangle ++(0.38,0.31);
+            }
+          }
+          \node[font=\tiny, color=b2slate] at (1.3,0.03) {16 slot sạch (0 pixel $b$)};
+
+          \draw[fill=b2teal!8, draw=b2teal, rounded corners=2pt] (3.1,0) rectangle (5.7,2.1);
+          \node[font=\scriptsize\bfseries, color=b2teal] at (4.4,1.82) {Lát 2 (frame 6--7)};
+          \foreach \x in {0,1,2,3} {
+            \foreach \y in {0,1,2,3} {
+              \draw[fill=white, draw=gray!60] (3.55+\x*0.42, 0.18+\y*0.35) rectangle ++(0.38,0.31);
+            }
+          }
+          \draw[fill=b2blue!80, draw=b2blue] (3.55+2*0.42, 0.18+2*0.35) rectangle ++(0.38,0.31);
+          \node[font=\tiny, color=b2teal] at (4.4,0.03) {1 ô marker + 15 ô khác};
+        \end{tikzpicture}
+      \end{block}
+      \begin{block}{Hai phép đo độc lập tại 6 mốc độ sâu}
+        \footnotesize
+        \begin{itemize}
+          \item \textbf{Linear Probe trên \texttt{dev LoP}} ($h$ độc lập $b$, $50/50$): đo \texttt{Marker} vs \texttt{MaxKhác} $= \max(\text{15 ô lát 2}, \text{16 ô lát 1})$. Chưa lan $\approx 50\%$; lan mạnh $\to 80\%+$.
+          \item \textbf{Cue-Flip Ratio} (60 cặp lật $b$): $\|\Delta z_{\text{mkr}}\|_2 / \|\Delta z_{\text{khác}}\|_2$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.50\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{5pt}
+      \begin{tabular}{@{}L{0.30\textwidth}L{0.64\textwidth}@{}}
+        \toprule
+        \textbf{Thông số} & \textbf{Cấu hình thí nghiệm trên GPU} \\
+        \midrule
+        Runtime & Colab Pro · GPU \textbf{L4}, PyTorch \texttt{2.14.1+cu130}, \texttt{AMP=True} \\
+        \addlinespace[4pt]
+        Model & \texttt{vjepa2\_1\_vitb\_dist\_vitG\_384.pt} (\texttt{ema\_encoder}, \texttt{158/158} keys, $86.83\text{M}$ params, epoch $40$) \\
+        \addlinespace[4pt]
+        Dataset split & $120$ train ($240$ clips, $60$ cue-flip) / $60$ dev LoP ($h=b: 30/60$), \texttt{overlap=0} \\
+        \addlinespace[4pt]
+        Kiểm tra rò rỉ & Sai khác ngoài vùng mask $= 0.0$, clip che giữa giống nhau $100\%$ \\
+        \addlinespace[4pt]
+        Trích xuất 6 tầng & \texttt{PatchEmbed, Blk 1, 3, 6, 9, 12}; \texttt{sanity\_eq = 0.00e+00}, $0.03\text{s/clip}$, tổng $43.1\text{s}$ \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 4: Where Spread Starts - Direction 1 (Baseline Renderer)
+% ------------------------------------------------------------------
+\begin{frame}{3. Tín hiệu $b$ bắt đầu lan từ Block nào? (Dữ liệu gốc)}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          width=\linewidth,
+          height=0.68\textheight,
+          ymin=42, ymax=114,
+          ylabel={\scriptsize Balanced Accuracy dev LoP (\%)},
+          xtick={0,1,2,3,4,5},
+          xticklabels={Patch,Blk 1,Blk 3,Blk 6,Blk 9,Blk 12},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          legend style={at={(0.5,-0.16)}, anchor=north, legend columns=2, font=\tiny, draw=none},
+        ]
+          \fill[b2red!10] (axis cs:2,42) rectangle (axis cs:3,114);
+          \node[font=\tiny\bfseries, color=b2red, anchor=north] at (axis cs:2.5,113) {Bắt đầu lan};
+          \draw[dashed, gray!70] (axis cs:-0.2,50) -- (axis cs:5.2,50);
+          \addplot[color=b2blue, mark=*, thick] coordinates {(0,100) (1,100) (2,100) (3,100) (4,100) (5,100)};
+          \addplot[color=b2red, mark=square*, thick] coordinates {(0,49.3) (1,56.1) (2,55.1) (3,75.8) (4,84.7) (5,82.9)};
+          \addplot[color=b2orange, mark=triangle*, thick] coordinates {(0,51.9) (1,55.8) (2,59.0) (3,81.6) (4,85.6) (5,80.8)};
+          \addplot[color=b2purple, mark=diamond*, dashed, thick] coordinates {(0,53.5) (1,59.3) (2,60.2) (3,74.4) (4,81.7) (5,77.1)};
+          \legend{Phủ marker, Cùng lát khác, Lát 1 (f4--5), Cố định TB}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{2.5pt}
+      \begin{tabular}{@{}lccc@{}}
+        \toprule
+        \textbf{Tầng} & \textbf{\texttt{[z] mkr/khác/lát1}} & \textbf{\texttt{[r] mkr/khác/lát1}} & \textbf{\texttt{Ratio}} \\
+        \midrule
+        \texttt{Patch} & $100 / 50.4 / 48.9$ & $100 / 49.3 / 51.9$ & $\infty / \infty$ \\
+        \texttt{Blk 1} & $100 / 62.1 / 59.6$ & $100 / 56.1 / 55.8$ & $201\times / 209\times$ \\
+        \texttt{Blk 3} & $100 / 67.0 / 65.1$ & $100 / 55.1 / 59.0$ & $66\times / 83\times$ \\
+        \textbf{\texttt{Blk 6}} & $\mathbf{100 / 89.0 / 94.5}$ & $\mathbf{100 / 75.8 / 81.6}$ & $\mathbf{14\times / 13\times}$ \\
+        \texttt{Blk 9} & $100 / 96.9 / 96.6$ & $100 / 84.7 / 85.6$ & $6.6\times / 6.8\times$ \\
+        \texttt{Blk 12} & $100 / 95.1 / 95.6$ & $100 / 82.9 / 80.8$ & $6.2\times / 6.2\times$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.5em}
+      \begin{block}{Kết quả đo mốc lan trên dữ liệu gốc}
+        \footnotesize
+        \begin{itemize}
+          \item Từ \texttt{PatchEmbed} đến \texttt{Block 3}: các ô không chứa marker giữ quanh $49.3\%$--$59.0\%$ (gần mức đoán mò $50\%$), độ tập trung \texttt{Ratio} đạt $66$--$83\times$.
+          \item Tín hiệu bắt đầu lan mạnh giữa \textbf{\texttt{Block 3} $\to$ \texttt{Block 6}}: ô cùng lát nhảy từ $55.1\% \to 75.8\%$, lát 1 nhảy từ $59.0\% \to 81.6\%$, \texttt{Ratio} tụt $5\times$.
+          \item Ở tầng cuối \texttt{Block 12}: chọn cố định 8 ô đã đạt $93.9\%$, nên chênh lệch với chọn đúng ô marker chỉ còn \textbf{$+6.1$}.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 5: Direction 2 Delays the Spread to Block 6 -> Block 9
+% ------------------------------------------------------------------
+\begin{frame}{4. Thu nhỏ Marker ($16\times 16$) + 13 Distractor đẩy mốc lan thêm 3 tầng}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          width=\linewidth,
+          height=0.68\textheight,
+          ymin=42, ymax=114,
+          ylabel={\scriptsize Balanced Accuracy dev LoP (\%)},
+          xtick={0,1,2,3,4,5},
+          xticklabels={Patch,Blk 1,Blk 3,Blk 6,Blk 9,Blk 12},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          legend style={at={(0.5,-0.16)}, anchor=north, legend columns=2, font=\tiny, draw=none},
+        ]
+          \fill[b2orange!14] (axis cs:3,42) rectangle (axis cs:4,114);
+          \node[font=\tiny\bfseries, color=b2orange, anchor=north] at (axis cs:3.5,113) {Mốc lan mới};
+          \draw[dashed, gray!70] (axis cs:-0.2,50) -- (axis cs:5.2,50);
+          \addplot[color=b2blue, mark=*, thick] coordinates {(0,100) (1,100) (2,100) (3,100) (4,98.3) (5,100)};
+          \addplot[color=b2red, mark=square*, thick] coordinates {(0,50.2) (1,51.3) (2,52.6) (3,57.2) (4,85.9) (5,82.8)};
+          \addplot[color=b2orange, mark=triangle*, thick] coordinates {(0,52.5) (1,51.0) (2,53.9) (3,53.6) (4,76.4) (5,75.1)};
+          \addplot[color=b2purple, mark=diamond*, dashed, thick] coordinates {(0,53.3) (1,51.5) (2,50.9) (3,53.5) (4,73.4) (5,73.3)};
+          \legend{Phủ marker, Cùng lát khác, Lát 1 (f4--5), Cố định TB}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{2.5pt}
+      \begin{tabular}{@{}lccc@{}}
+        \toprule
+        \textbf{Tầng} & \textbf{\texttt{[z] mkr/khác/lát1}} & \textbf{\texttt{[r] mkr/khác/lát1}} & \textbf{\texttt{Ratio}} \\
+        \midrule
+        \texttt{Patch} & $100 / 51.2 / 50.0$ & $100 / 50.2 / 52.5$ & $\infty / \infty$ \\
+        \texttt{Blk 1} & $100 / 51.3 / 51.4$ & $100 / 51.3 / 51.0$ & $\infty / \infty$ \\
+        \textbf{\texttt{Blk 3}} & $\mathbf{100 / 55.6 / 54.0}$ & $\mathbf{100 / 52.6 / 53.9}$ & $\mathbf{122\times / 216\times}$ \\
+        \texttt{Blk 6} & $100 / 81.0 / 68.5$ & $100 / 57.2 / 53.6$ & $6.0\times / 10.7\times$ \\
+        \textbf{\texttt{Blk 9}} & $\mathbf{100 / 97.9 / 92.0}$ & $\mathbf{98.3 / 85.9 / 76.4}$ & $\mathbf{1.9\times / 2.8\times}$ \\
+        \texttt{Blk 12} & $100 / 97.7 / 96.8$ & $100 / 82.8 / 75.1$ & $1.9\times / 2.6\times$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.5em}
+      \begin{block}{Kết quả khi thu nhỏ marker \& tăng distractor}
+        \footnotesize
+        \begin{itemize}
+          \item Nếu vẫn lấy tầng cuối \texttt{Block 12}, tín hiệu vẫn lan sang các ô khác (\texttt{khác = 82.8\%}, chênh lệch chọn ô chỉ $+9.4$).
+          \item Tuy nhiên, làm marker nhỏ đi và tăng nhiễu giúp đẩy mốc lan từ \texttt{Block 6} sang \textbf{\texttt{Block 6} $\to$ \texttt{Block 9}}: tại \texttt{Block 3}, các ô ngoài marker chỉ còn $52.6\%$--$53.9\%$, độ tập trung đạt $122$--$216\times$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 6: Predictive Gap G & Sweet-Spot Block 3
+% ------------------------------------------------------------------
+\begin{frame}{5. Đánh đổi Khả năng Dự đoán (\texttt{Gap G}) \& Điểm cân bằng \texttt{Block 3}}
+  \begin{columns}[T]
+    \begin{column}{0.51\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          width=\linewidth,
+          height=0.68\textheight,
+          ymin=0, ymax=115,
+          ylabel={\scriptsize Điểm / Balanced Accuracy (\%)},
+          xtick={0,1,2,3,4,5},
+          xticklabels={Patch,Blk 1,Blk 3,Blk 6,Blk 9,Blk 12},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          legend style={at={(0.5,-0.16)}, anchor=north, legend columns=2, font=\tiny, draw=none},
+        ]
+          \fill[b2green!12] (axis cs:1.65,0) rectangle (axis cs:2.35,115);
+          \node[font=\tiny\bfseries, color=b2green, anchor=north] at (axis cs:2.0,114) {Điểm cân bằng};
+          \draw[dotted, b2green, thick] (axis cs:-0.2,5) -- (axis cs:5.2,5);
+          \addplot[color=b2cyan, mark=triangle*, dotted, thick] coordinates {(0,100) (1,100) (2,100) (3,100) (4,100) (5,100)};
+          \addplot[color=b2blue, mark=square*, thick] coordinates {(0,47.5) (1,48.3) (2,46.2) (3,42.9) (4,12.3) (5,17.0)};
+          \addplot[color=b2orange, mark=diamond*, dashed, thick] coordinates {(0,36.1) (1,34.4) (2,41.1) (3,41.1) (4,5.0) (5,9.4)};
+          \addplot[color=b2green, mark=*, thick] coordinates {(0,38.4) (1,28.6) (2,28.5) (3,8.4) (4,18.3) (5,8.6)};
+          \legend{\texttt{p $\to$ h}, Độ tách \texttt{[r\_pca]}, \texttt{HR(K8)}, \texttt{Gap G}}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{3pt}
+      \renewcommand{\arraystretch}{1.05}
+      \begin{tabular}{@{}lcccc@{}}
+        \toprule
+        \textbf{Cấu hình ($p \to h = 100\%$)} & \textbf{HiP / LoP} & \textbf{Gap $G$} & \textbf{Tách} & \textbf{HR(K8)} \\
+        \midrule
+        \multicolumn{5}{@{}l}{\textit{Dữ liệu gốc:}} \\
+        \texttt{PatchEmbed} (0 attn) & $88.4 / 50.0$ & $+38.4$ & $+48.1$ & $+31.1$ \\
+        \texttt{Block 3}             & $71.8 / 50.0$ & $+21.8$ & $+41.7$ & $+26.1$ \\
+        \texttt{Block 12} (tầng cuối)& $63.4 / 48.3$ & $+15.1$ & $+16.8$ & $+6.1$ \\
+        \midrule
+        \multicolumn{5}{@{}l}{\textit{Marker $16\times 16$ + 13 distractor:}} \\
+        \texttt{PatchEmbed} (0 attn) & $88.4 / 50.0$ & $+38.4$ & $+47.5$ & $+36.1$ \\
+        \textbf{\texttt{Block 3} (cân bằng)} & $\mathbf{75.1 / 46.7}$ & $\mathbf{+28.5}$ & $\mathbf{+46.2}$ & $\mathbf{+41.1}$ \\
+        \texttt{Block 12} (tầng cuối)& $67.0 / 58.3$ & $+8.6$  & $+17.0$ & $+9.4$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.5em}
+      \begin{block}{Quan sát chính}
+        \footnotesize
+        \begin{itemize}
+          \item Rút về \texttt{Block 3} vẫn giữ nguyên khả năng đọc gợi ý ngữ cảnh (\texttt{p $\to$ h = 100\%}) và vượt xa ngưỡng Gate \#1 ($G \ge 5.0$, đạt $+21.9$ đến $+28.5$ giữa các lần chạy).
+          \item Dư địa chọn ô \texttt{HR(K8)} tăng từ $+6.1$ (\texttt{Block 12} gốc) lên $+41.1$ (\texttt{Block 3}, marker nhỏ).
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 7: Residual-norm Top-8 Recall@8 across 6 Layers
+% ------------------------------------------------------------------
+\begin{frame}{6. Chọn ô theo Độ lớn Phần dư: Tỷ lệ Bắt trúng Marker}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          width=\linewidth,
+          height=0.68\textheight,
+          ymin=-6, ymax=110,
+          ylabel={\scriptsize Marker Recall trong Top-8 (\%)},
+          xtick={0,1,2,3,4,5},
+          xticklabels={Patch,Blk 1,Blk 3,Blk 6,Blk 9,Blk 12},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          legend style={at={(0.5,-0.16)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+        ]
+          \draw[dotted, gray!70] (axis cs:-0.2,25) -- (axis cs:5.2,25);
+          \node[font=\tiny, color=b2slate, anchor=south east] at (axis cs:5.15,26) {Ngẫu nhiên (25\%)};
+          \addplot[color=b2blue, mark=*, thick] coordinates {(0,100) (1,100) (2,100) (3,76.7) (4,75.0) (5,73.3)};
+          \addplot[color=b2red, mark=square*, thick] coordinates {(0,0.0) (1,100) (2,100) (3,100) (4,100) (5,100)};
+          \legend{Dữ liệu gốc, Marker nhỏ + 13 nhiễu}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{2pt}
+      \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        \textbf{Marker nhỏ} & $\|\mathbf{r}_{\text{mkr}}\|$ & $\|\mathbf{r}_{\text{dst}}\|$ & \textbf{\texttt{Dst/Mkr}} & \textbf{\texttt{Rank}} & \textbf{\texttt{Rec@8}} & \textbf{\texttt{RN/Ora32}} \\
+        \midrule
+        \textbf{\texttt{Patch}} & $16.31$ & $16.78$ & $\mathbf{1.03\times}$ & $20.9$ & $\mathbf{0.0\%}$ & $\mathbf{50.0 / 100}$ \\
+        \texttt{Blk 1}          & $17.09$ & $10.72$ & $0.63\times$ & $6.0$  & $100\%$ & $95.0 / 100$ \\
+        \textbf{\texttt{Blk 3}} & $\mathbf{13.06}$ & $\mathbf{7.84}$ & $\mathbf{0.60\times}$ & $\mathbf{4.5}$ & $\mathbf{100\%}$ & $\mathbf{81.7 / 90.0}$ \\
+        \texttt{Blk 6}          & $13.69$ & $6.42$  & $0.47\times$ & $4.5$  & $100\%$ & $73.3 / 85.0$ \\
+        \texttt{Blk 9}          & $17.06$ & $6.96$  & $0.41\times$ & $4.5$  & $100\%$ & $78.3 / 76.7$ \\
+        \texttt{Blk 12}         & $16.86$ & $6.67$  & $0.40\times$ & $4.7$  & $100\%$ & $81.7 / 78.3$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.5em}
+      \begin{block}{Kết quả kiểm tra tỷ lệ bắt trúng marker}
+        \footnotesize
+        \begin{itemize}
+          \item Chỉ ở \texttt{PatchEmbed} (chưa qua attention), 13 distractor mới có phần dư lớn hơn marker nên \texttt{ResNorm Top-8} bỏ sót $100\%$ marker (\texttt{Rec@8 = 0\%}).
+          \item Từ \texttt{Block 1} đến \texttt{Block 12}, phần dư tại ô marker lớn hơn distractor (\texttt{Rank = 4.5-6.0}), nên \texttt{ResNorm Top-8} bắt trúng $100\%$ marker.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 8: Bar Chart Comparing Slot Selection Strategies at Block 3
+% ------------------------------------------------------------------
+\begin{frame}{7. So sánh Các Cách Chọn ô tại \texttt{Block 3}}
+  \begin{columns}[T]
+    \begin{column}{0.54\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          ybar,
+          width=\linewidth,
+          height=0.66\textheight,
+          bar width=9pt,
+          ymin=35, ymax=112,
+          ylabel={\scriptsize Balanced Accuracy trên dev LoP (\%)},
+          xtick={0,1,2,3,4},
+          xticklabels={Pred-only,ResNorm-8,Fixed-8,Random-8,Oracle-1},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          nodes near coords,
+          nodes near coords style={font=\tiny, anchor=south},
+          every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=1},
+          legend style={at={(0.5,1.14)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+          enlarge x limits=0.14,
+        ]
+          \addplot[fill=b2blue!85, draw=b2blue] coordinates {(0,50.0) (1,98.3) (2,72.8) (3,59.3) (4,100.0)};
+          \addplot[fill=b2orange!85, draw=b2orange] coordinates {(0,48.3) (1,81.7) (2,58.9) (3,53.3) (4,90.0)};
+          \legend{Dữ liệu gốc (Blk 3), Marker nhỏ (Blk 3)}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{4pt}
+      \renewcommand{\arraystretch}{1.15}
+      \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Cách chọn ô (\texttt{Blk 3})} & \textbf{Dữ liệu gốc} & \textbf{Marker nhỏ} \\
+        \midrule
+        \texttt{Pred-only} ($K=0$)   & $50.0\%$  & $48.3\%$ \\
+        \texttt{ResNorm Top-8}       & $98.3\%$  & $81.7\%$ \\
+        \texttt{Fixed Top-8}         & $72.8\%$  & $58.9\%$ \\
+        \texttt{Random Top-8}        & $59.3\%$  & $53.3\%$ \\
+        \textbf{\texttt{Oracle} ($K=1$)} & $\mathbf{100.0\%}$ & $\mathbf{90.0\%}$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.6em}
+      \begin{block}{Nhận xét tại \texttt{Block 3}}
+        \footnotesize
+        \begin{itemize}
+          \item So với chọn cố định (\texttt{58.9\%}) và ngẫu nhiên (\texttt{53.3\%}), \texttt{Oracle} đạt tới \textbf{\texttt{90.0\%}} (1 ô) / \textbf{\texttt{100.0\%}} (128d).
+          \item Tuy nhiên, \texttt{ResNorm Top-8} đạt tới \textbf{\texttt{81.7\%}} vì phần dư ô marker lớn hơn distractor tại \texttt{Block 3}.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 9: Root Cause H1 Verified & Residual Inversion at Block 3
+% ------------------------------------------------------------------
+\begin{frame}{8. Giải thích \& Đảo chiều Chuẩn Phần dư tại \texttt{Block 3}}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          ybar,
+          width=\linewidth,
+          height=0.66\textheight,
+          bar width=13pt,
+          ymin=0, ymax=16.5,
+          ylabel={\scriptsize Trung bình $\|r_i\|_2$ trên dev LoP},
+          xtick={0,1,2},
+          xticklabels={Ô Marker (1),Ô Trống (sạch),Ô Distractor},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          nodes near coords,
+          nodes near coords style={font=\tiny\bfseries, anchor=south},
+          every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=2},
+          legend style={at={(0.5,1.14)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+          enlarge x limits=0.28,
+        ]
+          \addplot[fill=b2slate!80, draw=b2slate] coordinates {(0,13.06) (1,13.65) (2,7.84)};
+          \addplot[fill=b2red!85, draw=b2red] coordinates {(0,4.69) (1,5.24) (2,12.67)};
+          \legend{13 distractor cũ, 5 distractor ngẫu nhiên}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{4pt}
+      \begin{tabular}{@{}lccc@{}}
+        \toprule
+        \textbf{Cấu hình (\texttt{Blk 3})} & $\|\mathbf{r}_{\text{mkr}}\|$ & $\|\mathbf{r}_{\text{trống}}\|$ & $\|\mathbf{r}_{\text{dst}}\|$ \\
+        \midrule
+        13 distractor cũ ($81\%$) & $13.06$ & $13.65$ & $7.84$ \\
+        \textbf{5 distractor mới ($31\%$)} & $\mathbf{4.69}$ & $\mathbf{5.24}$ & $\mathbf{12.67}$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.5em}
+      \begin{block}{Nguyên nhân và cách đảo chiều thành công}
+        \footnotesize
+        \begin{itemize}
+          \item \textbf{Vì sao bản cũ bị ngược:} 5 ô trống có $\|r_{\text{trống}}\|_2 = 13.65$ ngang ô marker ($13.06$). Vì $13/16$ vị trí ($81\%$) là distractor, bộ dự đoán học đoán theo distractor nên biến ô sạch thành ngoại lai.
+          \item \textbf{Khi giảm còn 5 distractor ngẫu nhiên ($31\%$):} $\|r_{\text{dst}}\|_2 = \mathbf{12.67}$ lớn gấp \textbf{$2.7\times$} $\|r_{\text{mkr}}\|_2 = \mathbf{4.69}$, đẩy thứ hạng ô marker xuống $25.5 / 32$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 10: All 3 Gates Passed at Block 3 with 5 Random Distractors
+% ------------------------------------------------------------------
+\begin{frame}{9. Kết quả Đạt đủ 3 Chốt tại \texttt{Block 3} (5 Distractor Ngẫu nhiên)}
+  \begin{columns}[T]
+    \begin{column}{0.53\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          ybar,
+          width=\linewidth,
+          height=0.66\textheight,
+          bar width=9pt,
+          ymin=35, ymax=112,
+          ylabel={\scriptsize Balanced Accuracy trên dev LoP (\%)},
+          xtick={0,1,2,3,4},
+          xticklabels={Pred-only,ResNorm-8,Fixed-8,Random-8,Oracle-1},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          nodes near coords,
+          nodes near coords style={font=\tiny, anchor=south},
+          every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=1},
+          legend style={at={(0.5,1.14)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+          enlarge x limits=0.14,
+        ]
+          \addplot[fill=b2slate!80, draw=b2slate] coordinates {(0,48.3) (1,81.7) (2,58.9) (3,53.3) (4,90.0)};
+          \addplot[fill=b2blue!85, draw=b2blue] coordinates {(0,48.3) (1,45.0) (2,62.2) (3,49.3) (4,93.3)};
+          \legend{13 distractor cũ, 5 distractor ngẫu nhiên}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{3.5pt}
+      \renewcommand{\arraystretch}{1.12}
+      \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Tiêu chí tại \texttt{Block 3}} & \textbf{13 distractor} & \textbf{5 distractor} \\
+        \midrule
+        1. \texttt{Gap G} (ngưỡng $\ge 5.0$) & $+21.9$ & $\mathbf{+18.3}$ \\
+        2. \texttt{Marker / MaxKhác} & $100 / 53.9\%$ & $\mathbf{100 / 55.7\%}$ \\
+        3. \texttt{Recall@8} của \texttt{ResNorm} & $100.0\%$ & $\mathbf{0.0\%}$ \\
+        \texttt{ResNorm Top-8} (32 slot) & $81.7\%$ & $\mathbf{45.0\%}$ \\
+        \texttt{Fixed / Random Top-8} & $58.9 / 53.3\%$ & $\mathbf{62.2 / 49.3\%}$ \\
+        \textbf{\texttt{Oracle} ($K=1$, 32 slot)} & $90.0\%$ & $\mathbf{93.3\%}$ \\
+        Chênh lệch \texttt{Ora32 - ResNorm} & $+8.3$ & $\mathbf{+48.3}$ \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.4em}
+      \begin{block}{Tổng kết sẵn sàng huấn luyện}
+        \footnotesize
+        \begin{itemize}
+          \item \textbf{Đạt 3/3 chốt:} dự đoán ngữ cảnh tốt ($G = +18.3$), không lan ($55.7\%$), \texttt{ResNorm Top-8} bị đánh lừa ($45.0\%$ vs \texttt{Oracle} $93.3\%$).
+          \item Tốc độ trích xuất GPU L4 dừng ở \texttt{Block 3}: chỉ \textbf{$0.011\text{s/clip}$} ($2.6\text{s}$ cho $240$ clip).
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\end{document}

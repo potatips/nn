@@ -12,6 +12,7 @@ import torch
 
 from b2_foundations.locality_renderer import (
     LocalityB2ClipRenderer,
+    MinorityDistractorB2Renderer,
     verify_locality_renderer_cue_flip,
 )
 from b2_foundations.task1_toy_pipeline import apply_center_pixel_mask
@@ -223,7 +224,10 @@ def test_notebook_cell12_minority_renderer_and_step1_norms():
     exec(class_src, ns)
 
     r_base = LocalityB2ClipRenderer(mode="baseline", base_seed=2027)
-    r_min = ns["MinorityDistractorB2Renderer"](n_distractors=5, marker_amp=0.14, base_seed=2027)
+    r_min = MinorityDistractorB2Renderer(n_distractors=5, marker_amp=0.14, base_seed=2027)
+    r_min_nb = ns["MinorityDistractorB2Renderer"](n_distractors=5, marker_amp=0.14, base_seed=2027)
+    assert float((r_min.render_clip("parity_m", 0, 1, 0) - r_min_nb.render_clip("parity_m", 0, 1, 0)).abs().max().item()) == 0.0
+
     chk = verify_locality_renderer_cue_flip(r_min, n_pairs=6)
     assert chk["outside_mask_max_diff"] == 0.0
     assert chk["slice1_frame4_5_max_diff"] == 0.0
@@ -233,6 +237,7 @@ def test_notebook_cell12_minority_renderer_and_step1_norms():
 
     lay = r_min.get_layout("dv_000")
     assert lay["n_distractors"] == 5
+    assert len(r_min.get_distractor_slots_m32("dv_000")) == 10
     mc_b = apply_center_pixel_mask(r_base.render_clip("shared_min", 1, 0, 1).unsqueeze(0), (4, 20, 4, 20), 4, 16)
     mc_m = apply_center_pixel_mask(r_min.render_clip("shared_min", 1, 1, 1).unsqueeze(0), (4, 20, 4, 20), 4, 16)
     assert float((mc_b - mc_m).abs().max().item()) == 0.0
