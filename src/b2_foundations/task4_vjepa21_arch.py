@@ -22,7 +22,7 @@ import time
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import matplotlib
 
@@ -487,6 +487,7 @@ class VJEPA21ViTB16Encoder(nn.Module):
         init_std: float = 0.02,
         seed: Optional[int] = 17,
         frozen: bool = True,
+        default_extract_layer: Optional[str] = None,
     ):
         super().__init__()
         if isinstance(img_size, int):
@@ -572,9 +573,84 @@ class VJEPA21ViTB16Encoder(nn.Module):
             self.img_mod_embed = None
             self.video_mod_embed = None
 
+        self.default_extract_layer: Optional[str] = None
+        if default_extract_layer is not None:
+            self._resolve_extract_layer(default_extract_layer)
+            self.default_extract_layer = default_extract_layer
+
         self._init_all(seed=seed)
         if frozen:
             self.freeze()
+
+    def _resolve_extract_layer(self, layer: Optional[str]) -> int:
+        """Map `'patch_embed'` or `'block_01'..'block_12'` to transformer block count."""
+        target = self.default_extract_layer if layer is None else layer
+        if target is None:
+            return self.depth
+        if target == "patch_embed":
+            return 0
+        if target.startswith("block_"):
+            suffix = target[len("block_") :]
+            if suffix.isdigit():
+                idx = int(suffix)
+                if 1 <= idx <= self.depth:
+                    return idx
+        raise ValueError(
+            f"Unsupported extract_layer={target!r}; expected 'patch_embed' or 'block_01'..'block_{self.depth:02d}'."
+        )
+
+    def _normalize_layer_tokens(self, tok: torch.Tensor, block_count: int) -> torch.Tensor:
+        if block_count == self.depth:
+            return self.norms_block[-1](tok)
+        return F.layer_norm(tok.float(), (self.embed_dim,), eps=1e-6).to(tok.dtype)
+
+    def _embed_and_prepare(
+        self,
+        x: torch.Tensor,
+        masks: Optional[Union[torch.Tensor, List[torch.Tensor]]] = None,
+    ) -> Tuple[torch.Tensor, Optional[torch.Tensor], int, int, int, Optional[int], Optional[int], Optional[int]]:
+        if x.ndim == 4:
+            x = x.unsqueeze(2)
+        if x.ndim != 5:
+            raise ValueError(f"Expected 5D clip tensor (B, 3, T, H, W), got {tuple(x.shape)}")
+
+        _, _, T_frames, H, W = x.shape
+        is_img = self.check_temporal_dim(x.shape)
+        if not is_img and T_frames % self.tubelet_size != 0:
+            raise ValueError(f"T={T_frames} must be divisible by tubelet_size={self.tubelet_size}")
+        if H % self.patch_size != 0 or W % self.patch_size != 0:
+            raise ValueError(f"Spatial dims {(H, W)} must be divisible by patch_size={self.patch_size}")
+
+        T_patches = 1 if is_img else T_frames // self.tubelet_size
+        H_patches = H // self.patch_size
+        W_patches = W // self.patch_size
+
+        if is_img:
+            if self.patch_embed_img is None:
+                raise RuntimeError("patch_embed_img is required for single-frame image inputs.")
+            tok = self.patch_embed_img(x)
+            if self.modality_embedding:
+                tok = tok + self.img_mod_embed.expand(tok.shape[0], -1, -1)
+        else:
+            tok = self.patch_embed(x)
+            if self.modality_embedding:
+                tok = tok + self.video_mod_embed.expand(tok.shape[0], -1, -1)
+
+        mask_cat = None
+        if masks is not None:
+            if not isinstance(masks, list):
+                masks = [masks]
+            kept = []
+            for m in masks:
+                idx = m.unsqueeze(-1).expand(-1, -1, tok.size(-1))
+                kept.append(torch.gather(tok, dim=1, index=idx))
+            tok = torch.cat(kept, dim=0)
+            mask_cat = torch.cat(masks, dim=0)
+
+        t_arg = T_patches if self.handle_nonsquare_inputs else None
+        h_arg = H_patches if self.handle_nonsquare_inputs else None
+        w_arg = W_patches if self.handle_nonsquare_inputs else None
+        return tok, mask_cat, T_patches, H_patches, W_patches, t_arg, h_arg, w_arg
 
     def _init_all(self, seed: Optional[int]) -> None:
         def _run_init() -> None:
@@ -644,48 +720,21 @@ class VJEPA21ViTB16Encoder(nn.Module):
         masks: Optional[Union[torch.Tensor, List[torch.Tensor]]] = None,
         training: bool = False,
         return_pre_norm: bool = False,
+        extract_layer: Optional[str] = None,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
-        if x.ndim == 4:
-            x = x.unsqueeze(2)
-        if x.ndim != 5:
-            raise ValueError(f"Expected 5D clip tensor (B, 3, T, H, W), got {tuple(x.shape)}")
+        target_blocks = self._resolve_extract_layer(extract_layer)
+        if training and target_blocks < self.depth:
+            raise ValueError("Early-exit extract_layer is only supported when training=False.")
 
-        _, _, T_frames, H, W = x.shape
-        is_img = self.check_temporal_dim(x.shape)
-        if not is_img and T_frames % self.tubelet_size != 0:
-            raise ValueError(f"T={T_frames} must be divisible by tubelet_size={self.tubelet_size}")
-        if H % self.patch_size != 0 or W % self.patch_size != 0:
-            raise ValueError(f"Spatial dims {(H, W)} must be divisible by patch_size={self.patch_size}")
+        tok, mask_cat, _, _, _, t_arg, h_arg, w_arg = self._embed_and_prepare(x, masks=masks)
 
-        T_patches = T_frames if is_img else T_frames // self.tubelet_size
-        H_patches = H // self.patch_size
-        W_patches = W // self.patch_size
-
-        if is_img:
-            if self.patch_embed_img is None:
-                raise RuntimeError("patch_embed_img is required for single-frame image inputs.")
-            tok = self.patch_embed_img(x)
-            if self.modality_embedding:
-                tok = tok + self.img_mod_embed.expand(tok.shape[0], -1, -1)
-        else:
-            tok = self.patch_embed(x)
-            if self.modality_embedding:
-                tok = tok + self.video_mod_embed.expand(tok.shape[0], -1, -1)
-
-        mask_cat = None
-        if masks is not None:
-            if not isinstance(masks, list):
-                masks = [masks]
-            kept = []
-            for m in masks:
-                idx = m.unsqueeze(-1).expand(-1, -1, tok.size(-1))
-                kept.append(torch.gather(tok, dim=1, index=idx))
-            tok = torch.cat(kept, dim=0)
-            mask_cat = torch.cat(masks, dim=0)
-
-        t_arg = T_patches if self.handle_nonsquare_inputs else None
-        h_arg = H_patches if self.handle_nonsquare_inputs else None
-        w_arg = W_patches if self.handle_nonsquare_inputs else None
+        if target_blocks < self.depth:
+            for i in range(target_blocks):
+                tok, _ = self.blocks[i](tok, mask=mask_cat, T=t_arg, H_patches=h_arg, W_patches=w_arg)
+            out = self._normalize_layer_tokens(tok, target_blocks)
+            if return_pre_norm:
+                return out, tok
+            return out
 
         hier: List[torch.Tensor] = []
         for i, blk in enumerate(self.blocks):
@@ -703,12 +752,12 @@ class VJEPA21ViTB16Encoder(nn.Module):
         return out
 
     @torch.no_grad()
-    def encode_grid(self, clip: torch.Tensor) -> torch.Tensor:
+    def encode_grid(self, clip: torch.Tensor, extract_layer: Optional[str] = None) -> torch.Tensor:
         """Encode `(B, 3, T, H, W)` -> `(B, T // 2, H // 16, W // 16, 768)`."""
         was_training = self.training
         self.eval()
         B, _, T_frames, H, W = clip.shape
-        tokens = self.forward(clip, training=False)
+        tokens = self.forward(clip, training=False, extract_layer=extract_layer)
         T_s = 1 if self.check_temporal_dim(clip.shape) else T_frames // self.tubelet_size
         H_p = H // self.patch_size
         W_p = W // self.patch_size
@@ -743,12 +792,64 @@ class VJEPA21ViTB16Encoder(nn.Module):
         mask_patch_bounds: Tuple[int, int, int, int] = (4, 20, 4, 20),
         mask_frames: int = 4,
         pool_grid: Tuple[int, int] = (4, 4),
+        extract_layer: Optional[str] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        grid = self.encode_grid(clip)
+        grid = self.encode_grid(clip, extract_layer=extract_layer)
         pooled = self.pool_masked_region(
             grid, mask_patch_bounds=mask_patch_bounds, mask_frames=mask_frames, pool_grid=pool_grid
         )
         return grid, pooled
+
+    @torch.no_grad()
+    def encode_multilayer_and_pool(
+        self,
+        clip: torch.Tensor,
+        layers: Sequence[str] = ("patch_embed", "block_01", "block_03", "block_06", "block_09", "block_12"),
+        mask_patch_bounds: Tuple[int, int, int, int] = (4, 20, 4, 20),
+        mask_frames: int = 4,
+        pool_grid: Tuple[int, int] = (4, 4),
+    ) -> Dict[str, torch.Tensor]:
+        """Extract pooled `(B, 32, 768)` slots across multiple layers in a single forward pass."""
+        if not layers:
+            return {}
+        resolved = [(lyr, self._resolve_extract_layer(lyr)) for lyr in layers]
+        max_blocks = max(bc for _, bc in resolved)
+        by_block_count: Dict[int, List[str]] = {}
+        for lyr, bc in resolved:
+            by_block_count.setdefault(bc, []).append(lyr)
+
+        was_training = self.training
+        self.eval()
+        B = clip.shape[0]
+        tok, mask_cat, T_s, H_p, W_p, t_arg, h_arg, w_arg = self._embed_and_prepare(clip, masks=None)
+
+        def _pool_at(t_seq: torch.Tensor, block_count: int) -> torch.Tensor:
+            normed = self._normalize_layer_tokens(t_seq, block_count)
+            grid = normed.reshape(B, T_s, H_p, W_p, self.embed_dim).contiguous()
+            return self.pool_masked_region(
+                grid,
+                mask_patch_bounds=mask_patch_bounds,
+                mask_frames=mask_frames,
+                pool_grid=pool_grid,
+            )
+
+        collected: Dict[str, torch.Tensor] = {}
+        if 0 in by_block_count:
+            pooled0 = _pool_at(tok, 0)
+            for lyr in by_block_count[0]:
+                collected[lyr] = pooled0
+
+        for i in range(max_blocks):
+            tok, _ = self.blocks[i](tok, mask=mask_cat, T=t_arg, H_patches=h_arg, W_patches=w_arg)
+            bc = i + 1
+            if bc in by_block_count:
+                pooled = _pool_at(tok, bc)
+                for lyr in by_block_count[bc]:
+                    collected[lyr] = pooled
+
+        if was_training:
+            self.train()
+        return {lyr: collected[lyr] for lyr, _ in resolved}
 
 
 def imagenet_normalize_clip(clip: torch.Tensor) -> torch.Tensor:

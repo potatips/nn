@@ -10,6 +10,7 @@ Covers P1 Tasks 1-7:
 """
 
 __all__ = [
+    "locality_renderer",
     "task1_toy_pipeline",
     "task2_controlled_experiments",
     "task3_metrics_and_bootstrap",
