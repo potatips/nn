@@ -178,3 +178,29 @@ def test_end_to_end_id18_to_id20_block3_bundle(tmp_path):
     tbl_gap = res["mean_test_table"]["Predictive-only"]["gap_G"]
     boot_gap = res["bootstrap"]["pooled"]["gap"]["point"]
     assert abs(tbl_gap - boot_gap) < 1e-2, f"Gap mismatch: table={tbl_gap} vs bootstrap={boot_gap}"
+
+
+def test_manifest_scene_order_and_delta_pt_row_id_alignment(tmp_path):
+    unsorted_manifest = {
+        "schema_version": "unsorted_scenes",
+        "scenes": [
+            {"scene_id": "scene_0009", "split": "train", "fold": 1, "h": 0, "b_high": 0, "b_low": 1, "c": 0},
+            {"scene_id": "scene_0001", "split": "train", "fold": 0, "h": 1, "b_high": 1, "b_low": 0, "c": 1},
+            {"scene_id": "scene_0005", "split": "train", "fold": 0, "h": 0, "b_high": 1, "b_low": 1, "c": 0},
+        ],
+    }
+    rows, _ = load_manifest_rows(unsorted_manifest)
+    scene_order = [r["scene_id"] for r in rows]
+    assert scene_order == sorted(scene_order), f"Expected sorted scenes, got {scene_order}"
+
+    req_rids = [r["row_id"] for r in rows]
+    shuffled_rids = list(reversed(req_rids))
+    cand_shuf = torch.arange(len(shuffled_rids), dtype=torch.long).unsqueeze(1).repeat(1, 2)
+    delta_shuf = torch.arange(len(shuffled_rids), dtype=torch.float32).unsqueeze(1).repeat(1, 2)
+    pt_path = tmp_path / "deltas_shuffled.pt"
+    torch.save({"cand": cand_shuf, "delta": delta_shuf, "row_id": shuffled_rids}, pt_path)
+
+    loaded = load_swap_delta_table(pt_path, req_rids)
+    expected_idx = torch.tensor([shuffled_rids.index(rid) for rid in req_rids], dtype=torch.long)
+    assert torch.equal(loaded["cand"][:, 0], expected_idx)
+    assert torch.allclose(loaded["delta"][:, 0], expected_idx.float())

@@ -142,7 +142,7 @@ def load_manifest_rows(manifest_or_path: Union[str, Path, Dict[str, Any]]) -> Tu
 
     if "scenes" in manifest:
         rows = []
-        for s in manifest["scenes"]:
+        for s in sorted(manifest["scenes"], key=lambda x: str(x["scene_id"])):
             sid = str(s["scene_id"])
             sp = str(s["split"])
             fold = int(s.get("fold", 0))
@@ -283,6 +283,17 @@ def load_swap_delta_table(path: Union[str, Path], row_ids: Sequence[str]) -> Dic
     delta = raw["delta"].to(torch.float32)
     if cand.shape != delta.shape or cand.shape[0] != n_rows:
         raise ValueError(f"{p_path}: expected shape ({n_rows}, C), got {tuple(cand.shape)} / {tuple(delta.shape)}")
+    if "row_id" in raw:
+        raw_rids = [str(r) for r in raw["row_id"]]
+        if len(raw_rids) != cand.shape[0]:
+            raise ValueError(f"{p_path}: row_id length {len(raw_rids)} != {cand.shape[0]}")
+        src_map = {rid: i for i, rid in enumerate(raw_rids)}
+        missing = [rid for rid in row_ids if rid not in src_map]
+        if missing:
+            raise KeyError(f"{p_path}: missing row_ids in delta table, e.g. {missing[:5]}")
+        order = torch.tensor([src_map[str(rid)] for rid in row_ids], dtype=torch.long)
+        cand = cand[order]
+        delta = delta[order]
     return {"cand": cand, "delta": delta}
 
 
@@ -500,7 +511,7 @@ def compute_cross_fitted_deltas(
         cand_out[score_idx.cpu()] = sc_cands
         delta_out[score_idx.cpu()] = sc_deltas
 
-    return {"cand": cand_out, "delta": delta_out}
+    return {"cand": cand_out, "delta": delta_out, "row_id": list(train_data.row_id)}
 
 
 def make_pilot_block3_synthetic_bundle(

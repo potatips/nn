@@ -216,9 +216,14 @@ def run_phase1_diagnostics(
 
     delta_res = load_swap_delta_table(dr_res_path, train_data.row_id)
     delta_raw = load_swap_delta_table(dr_raw_path, train_data.row_id)
+    m_hiu = train_data.task_id == 0
+    m_lou = train_data.task_id == 1
+    max_res_hiu = float(delta_res["delta"][m_hiu].max(dim=1).values.mean().item())
+    max_res_lou = float(delta_res["delta"][m_lou].max(dim=1).values.mean().item())
     dev_str = str(resolve_device("auto"))
 
     print(f"[Phase 1] Loaded cache from {cache_dir} on {dev_str} | train={len(train_data)} rows, dev={len(dev_data)} rows (test LOCKED)")
+    print(f"[Phase 1] Delta_res alignment check: mean_max(HiU)={max_res_hiu:+.4f} | mean_max(LoU)={max_res_lou:+.4f}")
 
     # 1) Gate 13 position-invariant slot-decoder probe
     z_probe = run_slot_decoder_z_probe(
