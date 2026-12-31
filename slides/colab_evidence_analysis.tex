@@ -716,23 +716,24 @@
       \centering
       \scriptsize
       \setlength{\tabcolsep}{3pt}
-      \renewcommand{\arraystretch}{1.12}
+      \renewcommand{\arraystretch}{1.05}
       \begin{tabular}{@{}L{0.40\textwidth}L{0.56\textwidth}@{}}
         \toprule
         \textbf{Thử nghiệm GĐ2 (\texttt{Blk 3})} & \textbf{Kết quả đo trên \texttt{dev LoP/HiU}} \\
         \midrule
         Nhiễu tĩnh \texttt{2px} ($0.08$--$0.30$) & \texttt{RawAll / B2} đạt $52$--$56\%$ (phá tín hiệu) \\
+        Nền sóng mượt ($0.22$--$0.26$) & \texttt{RawAll} $49$--$61\%$, \texttt{B2} $48$--$55\%$, \texttt{Gap G} $+9$--$11$ \\
         $0.00 / 0.12$ ($400/100$) & \texttt{B2} $98$--$99\%$ vs \texttt{RawRepl} $85\%$ ($+14$ điểm) \\
         $0.00 / 0.12$ ($1,200/300$) & \texttt{B2 / RawRepl / Btl} cùng $100\%$; \texttt{Gate 13} $52.7\%$ \\
         \textbf{$0.00 / 0.14$ (chuẩn GĐ1)} & \textbf{\texttt{Gate 13} $100\%$ \texttt{PASS}, \texttt{B2} $100\%$, \texttt{Mean K = 0.50}} \\
         \bottomrule
       \end{tabular}
-      \vspace{0.25em}
+      \vspace{0.2em}
       \begin{block}{Đề xuất gửi thầy (khóa \texttt{test})}
-        \footnotesize
+        \scriptsize
         \begin{itemize}
-          \item Giữ cấu hình chuẩn \textbf{\texttt{Block 3 + 5 distractor (0.14) + thr = 0.20}}.
-          \item Xin duyệt 1 trong 2 hướng trước khi mở \texttt{test}: nhấn mạnh chọn ô bằng $\Delta_{\text{res}}$ (thắng \texttt{Task-only} \& \texttt{ResNorm} $+50$ điểm, \texttt{Mean K = 0.50}), hoặc thử nền nhiễu tần số thấp (mảng màu trơn) nếu cần tách $r$ khỏi $z$.
+          \item Cả nền \texttt{2px} và sóng mượt đều làm sụp độ chính xác ở \texttt{Block 3} ($48$--$61\%$); giữ \textbf{\texttt{Block 3 + 5 distractor (0.14) + thr = 0.20}} làm cấu hình chuẩn.
+          \item Xin duyệt trước khi mở \texttt{test}: đi tiếp với $\Delta_{\text{res}}$ (thắng \texttt{Task-only} \& \texttt{ResNorm} $+50$ điểm, \texttt{Mean K = 0.50}) hay đổi kiến trúc theo Proposal.
         \end{itemize}
       \end{block}
     \end{column}
