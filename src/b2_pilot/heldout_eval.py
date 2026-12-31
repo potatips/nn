@@ -280,9 +280,9 @@ def run_heldout_confirmatory_eval(
     # Average 9-method table across confirmatory seeds
     mean_table: Dict[str, Dict[str, float]] = {}
     for name in ALL_METHOD_NAMES:
-        keys = ("HiP_HiU", "LoP_HiU", "HiP_LoU", "LoP_LoU", "gap_G", "mean_active_k", "byte_budget")
+        keys = ("HiP_HiU", "LoP_HiU", "HiP_LoU", "LoP_LoU", "gap_G", "mean_active_k", "mean_k_hiu", "mean_k_lou", "byte_budget")
         mean_table[name] = {
-            k: round(float(np.mean([per_seed_tables[str(sd)][name][k] for sd in seeds])), 4) for k in keys
+            k: round(float(np.mean([per_seed_tables[str(sd)][name].get(k, 0.0) for sd in seeds])), 4) for k in keys
         }
 
     pa_b2 = float(np.mean(audit_acc["b2_normal"]))

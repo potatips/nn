@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -89,6 +89,7 @@ class PilotTrainConfig:
     huber_delta: float = 1.0
     score_threshold: float = 0.0
     exact_k: bool = False
+    bottleneck_mode: str = "full_slots"
     task_only_tau: float = 0.5
     task_only_sparsity_weight: float = 0.02
     device: str = "auto"
@@ -405,22 +406,39 @@ class DeltaAllocatedMethod(_BasePilotMethod):
 
 
 class LearnedBottleneckModel(_BasePilotMethod):
-    """ID 18 matched control: per-slot `MLP([p_i, z_i, e_q]) -> 128-d` FP16 (`8,192 B ≤ 8,196 B`)."""
+    """ID 18 matched control: per-slot bottleneck MLP compressing `[p_i, z_i, e_q]` within budget."""
 
     def __init__(self, cfg: PilotTrainConfig):
+        if cfg.bottleneck_mode not in ("full_slots", "delta_budget"):
+            raise ValueError(
+                f"Unsupported bottleneck_mode={cfg.bottleneck_mode!r}; expected 'full_slots' or 'delta_budget'."
+            )
         self.method_name = "Learned bottleneck"
         self.cfg = cfg
-        # Exact M * D * FP16 = 8,192 B (strictly within 8,196 B/clip budget; zero type bits)
-        self.byte_budget = compute_byte_budget(M=cfg.num_slots, D=cfg.dim, dtype_bytes=2)["vector_bytes"]
-        assert self.byte_budget <= cfg.byte_budget_bytes()
+        self.bottleneck_mode = cfg.bottleneck_mode
+        if self.bottleneck_mode == "full_slots":
+            self.bottleneck_dim = cfg.dim
+            self.byte_budget = compute_byte_budget(M=cfg.num_slots, D=cfg.dim, dtype_bytes=2)["vector_bytes"]
+            assert self.byte_budget <= cfg.byte_budget_bytes()
+        else:
+            self.bottleneck_dim = max(4, (cfg.k_max * cfg.dim) // cfg.num_slots)
+            self.byte_budget = int(cfg.num_slots * self.bottleneck_dim * 2)
+            assert self.byte_budget <= cfg.k_max * cfg.dim * 2
+            assert self.byte_budget <= cfg.byte_budget_bytes()
         self.task_emb: Optional[nn.Embedding] = None
         self.compressor: Optional[nn.Sequential] = None
+        self.decompressor: Optional[nn.Linear] = None
         self.decoder: Optional[B2TaskDecoder] = None
 
     def _encode(self, p: torch.Tensor, z: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
         assert self.task_emb is not None and self.compressor is not None
         e_q = self.task_emb(q).unsqueeze(1).expand(p.shape[0], p.shape[1], -1)
         return self.compressor(torch.cat([p, z, e_q], dim=-1))
+
+    def _decode_slots(self, slots: torch.Tensor) -> torch.Tensor:
+        if self.decompressor is not None:
+            return self.decompressor(slots)
+        return slots
 
     def fit(self, tr_data: PilotSplitData, dv_data: PilotSplitData, seed: int = 17) -> "LearnedBottleneckModel":
         dev = resolve_device(self.cfg.device)
@@ -430,8 +448,13 @@ class LearnedBottleneckModel(_BasePilotMethod):
         self.compressor = nn.Sequential(
             nn.Linear(in_dim, self.cfg.allocator_hidden),
             nn.GELU(),
-            nn.Linear(self.cfg.allocator_hidden, self.cfg.dim),
+            nn.Linear(self.cfg.allocator_hidden, self.bottleneck_dim),
         ).to(dev)
+        self.decompressor = (
+            nn.Linear(self.bottleneck_dim, self.cfg.dim).to(dev)
+            if self.bottleneck_mode == "delta_budget"
+            else None
+        )
         self.decoder = B2TaskDecoder(
             num_slots=self.cfg.num_slots,
             d_model=self.cfg.dim,
@@ -442,6 +465,8 @@ class LearnedBottleneckModel(_BasePilotMethod):
         ).to(dev)
 
         params = list(self.task_emb.parameters()) + list(self.compressor.parameters()) + list(self.decoder.parameters())
+        if self.decompressor is not None:
+            params += list(self.decompressor.parameters())
         opt = torch.optim.AdamW(params, lr=self.cfg.decoder_lr, weight_decay=self.cfg.weight_decay)
 
         tr_p, tr_z, tr_q, tr_y = tr_data.p.to(dev), tr_data.z.to(dev), tr_data.task_id.to(dev), tr_data.y.to(dev)
@@ -454,11 +479,13 @@ class LearnedBottleneckModel(_BasePilotMethod):
         for _ in range(self.cfg.max_epochs):
             self.task_emb.train()
             self.compressor.train()
+            if self.decompressor is not None:
+                self.decompressor.train()
             self.decoder.train()
             order = torch.randperm(tr_p.shape[0], generator=gen).to(dev)
             for s in range(0, tr_p.shape[0], self.cfg.batch_size):
                 idx = order[s : s + self.cfg.batch_size]
-                slots = self._encode(tr_p[idx], tr_z[idx], tr_q[idx])
+                slots = self._decode_slots(self._encode(tr_p[idx], tr_z[idx], tr_q[idx]))
                 logits = self.decoder(slots, zero_tr[: idx.numel()], tr_q[idx]).squeeze(-1)
                 loss = F.binary_cross_entropy_with_logits(logits, tr_y[idx])
                 opt.zero_grad()
@@ -467,16 +494,20 @@ class LearnedBottleneckModel(_BasePilotMethod):
 
             self.task_emb.eval()
             self.compressor.eval()
+            if self.decompressor is not None:
+                self.decompressor.eval()
             self.decoder.eval()
             with torch.no_grad():
+                dv_slots = self._decode_slots(self._encode(dv_p, dv_z, dv_q))
                 vl = F.binary_cross_entropy_with_logits(
-                    self.decoder(self._encode(dv_p, dv_z, dv_q), zero_dv, dv_q).squeeze(-1), dv_y
+                    self.decoder(dv_slots, zero_dv, dv_q).squeeze(-1), dv_y
                 ).item()
             if vl < best_val - 1e-4:
                 best_val = vl
                 best_state = (
                     copy.deepcopy(self.task_emb.state_dict()),
                     copy.deepcopy(self.compressor.state_dict()),
+                    copy.deepcopy(self.decompressor.state_dict()) if self.decompressor is not None else None,
                     copy.deepcopy(self.decoder.state_dict()),
                 )
                 bad = 0
@@ -488,9 +519,13 @@ class LearnedBottleneckModel(_BasePilotMethod):
         if best_state is not None:
             self.task_emb.load_state_dict(best_state[0])
             self.compressor.load_state_dict(best_state[1])
-            self.decoder.load_state_dict(best_state[2])
+            if self.decompressor is not None and best_state[2] is not None:
+                self.decompressor.load_state_dict(best_state[2])
+            self.decoder.load_state_dict(best_state[3])
         self.task_emb.eval()
         self.compressor.eval()
+        if self.decompressor is not None:
+            self.decompressor.eval()
         self.decoder.eval()
         return self
 
@@ -507,7 +542,8 @@ class LearnedBottleneckModel(_BasePilotMethod):
                 gen = torch.Generator().manual_seed(seed + 909)
                 perm = torch.randperm(slots.shape[0], generator=gen).to(dev)
                 slots = slots[perm]
-            logits = self.decoder(slots, zeros, q).squeeze(-1).cpu().numpy()
+            slots_dec = self._decode_slots(slots)
+            logits = self.decoder(slots_dec, zeros, q).squeeze(-1).cpu().numpy()
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
         preds = (probs >= 0.5).astype(np.int64)
         mask_np = np.zeros((p.shape[0], p.shape[1]), dtype=np.float32)
@@ -659,6 +695,64 @@ def train_all_nine_methods(
     return models
 
 
+def sweep_b2_score_threshold(
+    train_data: PilotSplitData,
+    dev_data: PilotSplitData,
+    delta_res: Dict[str, torch.Tensor],
+    cfg: PilotTrainConfig,
+    thresholds: Sequence[float] = (0.0, 0.05, 0.10, 0.15, 0.20),
+    seed: int = 17,
+) -> Tuple[float, List[Dict[str, float]]]:
+    """Sweep `score_threshold` on `dev` without re-training `SlotAllocator` to minimize `Mean K`."""
+    thr_list = sorted({float(t) for t in thresholds})
+    if not thr_list:
+        raise ValueError("thresholds must be non-empty.")
+
+    alloc = _train_allocator_on_deltas(train_data, delta_res, cfg, seed=seed)
+    dev = resolve_device(cfg.device)
+    with torch.no_grad():
+        tr_sc = alloc(train_data.p.to(dev), train_data.r.to(dev), train_data.task_id.to(dev)).cpu()
+        dv_sc = alloc(dev_data.p.to(dev), dev_data.r.to(dev), dev_data.task_id.to(dev)).cpu()
+
+    dv_p_dev = dev_data.p.to(dev)
+    dv_r_dev = dev_data.r.to(dev)
+    dv_q_dev = dev_data.task_id.to(dev)
+    rows: List[Dict[str, float]] = []
+
+    for thr in thr_list:
+        tr_m = _select_with_threshold(tr_sc, cfg.k_max, False, thr)
+        dv_m = _select_with_threshold(dv_sc, cfg.k_max, False, thr)
+        dec = _train_decoder_with_masks(
+            train_data, dev_data, train_data.r, dev_data.r, tr_m, dv_m, cfg, seed=seed + 31, use_all_alt=False
+        )
+        dv_m_dev = dv_m.to(dev)
+        with torch.no_grad():
+            x = torch.where(dv_m_dev.unsqueeze(-1) > 0.5, dv_r_dev, dv_p_dev)
+            logits = dec(x, dv_m_dev, dv_q_dev).squeeze(-1).cpu().numpy()
+        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
+        preds = (probs >= 0.5).astype(np.int64)
+        mask_np = dv_m.numpy()
+        out = PredictionOutput(
+            method_name="B2 Paired-Swap",
+            logits=logits,
+            probs=probs,
+            preds=preds,
+            slot_mask=mask_np,
+            mean_active_k=float(mask_np.sum(axis=1).mean()),
+            byte_budget=cfg.byte_budget_bytes(),
+            audit_mode="normal",
+        )
+        rows.append({"threshold": thr, **evaluate_four_cells(dev_data, out)})
+
+    best_lop_hiu = max(r["LoP_HiU"] for r in rows)
+    best_lop_lou = max(r["LoP_LoU"] for r in rows)
+    feasible = [
+        r for r in rows if r["LoP_HiU"] >= best_lop_hiu - 0.5 and r["LoP_LoU"] >= best_lop_lou - 0.5
+    ]
+    chosen = max(feasible, key=lambda r: (r["threshold"], -r["mean_active_k"]))
+    return float(chosen["threshold"]), rows
+
+
 def evaluate_four_cells(data: PilotSplitData, output: PredictionOutput) -> Dict[str, float]:
     """Compute Balanced Accuracy across all 4 factorial cells (`HiP/LoP × HiU/LoU`)."""
     y_np = data.y.cpu().numpy().astype(np.int64)
@@ -673,6 +767,9 @@ def evaluate_four_cells(data: PilotSplitData, output: PredictionOutput) -> Dict[
     lp_hu = _cell("low", "high")
     hp_lu = _cell("high", "low")
     lp_lu = _cell("low", "low")
+    k_per_row = output.slot_mask.sum(axis=1)
+    m_hiu = u_arr == "high"
+    m_lou = u_arr == "low"
     return {
         "HiP_HiU": hp_hu,
         "LoP_HiU": lp_hu,
@@ -680,5 +777,7 @@ def evaluate_four_cells(data: PilotSplitData, output: PredictionOutput) -> Dict[
         "LoP_LoU": lp_lu,
         "gap_G": round(hp_hu - lp_hu, 4),
         "mean_active_k": round(output.mean_active_k, 3),
+        "mean_k_hiu": round(float(k_per_row[m_hiu].mean()), 3) if np.any(m_hiu) else 0.0,
+        "mean_k_lou": round(float(k_per_row[m_lou].mean()), 3) if np.any(m_lou) else 0.0,
         "byte_budget": float(output.byte_budget),
     }

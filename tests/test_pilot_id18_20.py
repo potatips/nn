@@ -96,6 +96,17 @@ def test_budget_enforcement_and_task_only_ste_gradients():
     out_lb = lb.predict(bundle["dev"])
     assert out_lb.byte_budget <= 8196
 
+    cfg_db8 = PilotTrainConfig(k_max=8, max_epochs=3, batch_size=32, bottleneck_mode="delta_budget", device="cpu")
+    lb_db8 = LearnedBottleneckModel(cfg_db8).fit(bundle["train"], bundle["dev"], seed=17)
+    out_db8 = lb_db8.predict(bundle["dev"])
+    out_db8_bm = lb_db8.predict(bundle["dev"], audit_mode="bitmap_only")
+    assert lb_db8.bottleneck_dim == 32 and out_db8.byte_budget == 2048
+    assert out_db8_bm.byte_budget == 2048
+
+    cfg_db1 = PilotTrainConfig(k_max=1, max_epochs=3, batch_size=32, bottleneck_mode="delta_budget", device="cpu")
+    lb_db1 = LearnedBottleneckModel(cfg_db1).fit(bundle["train"], bundle["dev"], seed=17)
+    assert lb_db1.bottleneck_dim == 4 and lb_db1.predict(bundle["dev"]).byte_budget == 256
+
     # Ensure STE allocator weights actually moved from seed-17 initialization
     torch.manual_seed(17)
     from b2_foundations.task1_toy_pipeline import SlotAllocator
@@ -129,9 +140,19 @@ def test_protocol_lock_rejects_test_and_detects_tampering(tmp_path):
 
 def test_end_to_end_id18_to_id20_block3_bundle(tmp_path):
     bundle = make_pilot_block3_synthetic_bundle(n_train_scenes=100, n_dev_scenes=40, n_test_scenes=40, seed=2027)
-    cfg = PilotTrainConfig(max_epochs=15, patience=4, batch_size=64, device="cpu")
+    cfg = PilotTrainConfig(max_epochs=15, patience=4, batch_size=64, bottleneck_mode="delta_budget", device="cpu")
     lock_path = tmp_path / "protocol_lock.json"
-    lock = run_dev_protocol_lock(bundle["train"], bundle["dev"], cfg=cfg, seed=17, out_path=lock_path)
+    lock = run_dev_protocol_lock(
+        bundle["train"],
+        bundle["dev"],
+        cfg=cfg,
+        seed=17,
+        out_path=lock_path,
+        threshold_grid=(0.0, 0.05, 0.10),
+    )
+    assert "threshold_sweep" in lock and len(lock["threshold_sweep"]) == 3
+    b2_metrics = lock["dev_metrics_table"]["B2 Paired-Swap"]
+    assert "mean_k_hiu" in b2_metrics and "mean_k_lou" in b2_metrics
 
     res = run_heldout_confirmatory_eval(
         lock_path,

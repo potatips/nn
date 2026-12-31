@@ -16,7 +16,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import torch
 
@@ -35,6 +35,7 @@ from b2_pilot.learned_controls import (
     DeltaAllocatedMethod,
     PilotTrainConfig,
     evaluate_four_cells,
+    sweep_b2_score_threshold,
     train_all_nine_methods,
 )
 
@@ -80,6 +81,7 @@ def run_dev_protocol_lock(
     delta_raw: Optional[Dict[str, torch.Tensor]] = None,
     manifest_sha256: str = "",
     out_path: Optional[Union[str, Path]] = None,
+    threshold_grid: Optional[Sequence[float]] = None,
 ) -> Dict[str, Any]:
     """Evaluate all 9 methods on `dev`, lock strongest matched control & config, optionally save JSON."""
     if train_data.split != "train" or dev_data.split != "dev":
@@ -98,6 +100,13 @@ def run_dev_protocol_lock(
         delta_raw = compute_cross_fitted_deltas(
             train_data, dev_data, target_mode="raw", k_max=cfg.k_max, calibrate=True, seed=seed, device=device_str
         )
+
+    threshold_sweep: Optional[list] = None
+    if threshold_grid:
+        chosen_thr, threshold_sweep = sweep_b2_score_threshold(
+            train_data, dev_data, delta_res, cfg, thresholds=threshold_grid, seed=seed
+        )
+        cfg = replace(cfg, score_threshold=chosen_thr)
 
     models = train_all_nine_methods(train_data, dev_data, delta_res, delta_raw, cfg, seed=seed)
     dev_metrics: Dict[str, Dict[str, float]] = {}
@@ -145,6 +154,8 @@ def run_dev_protocol_lock(
         "config": cfg.to_dict(),
         "dev_metrics_table": dev_metrics,
     }
+    if threshold_sweep is not None:
+        lock_body["threshold_sweep"] = threshold_sweep
     lock_body["lock_sha256"] = compute_lock_sha256(lock_body)
 
     if out_path is not None:
