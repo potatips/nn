@@ -13,6 +13,7 @@ import torch
 from b2_foundations.locality_renderer import (
     LocalityB2ClipRenderer,
     MinorityDistractorB2Renderer,
+    PredictableClutterB2Renderer,
     verify_locality_renderer_cue_flip,
 )
 from b2_foundations.task1_toy_pipeline import apply_center_pixel_mask
@@ -255,4 +256,25 @@ def test_notebook_cell12_minority_renderer_and_step1_norms():
     assert stats["block_03"]["r_marker"] > 0.0
     assert stats["block_03"]["r_empty"] > 0.0
     assert stats["block_03"]["r_distractor"] > 0.0
+
+
+def test_predictable_clutter_renderer_isolation_and_temporal_consistency():
+    r_cl = PredictableClutterB2Renderer(n_distractors=5, marker_amp=0.06, clutter_amp=0.28, base_seed=2027)
+    chk = verify_locality_renderer_cue_flip(r_cl, n_pairs=6)
+    assert chk["outside_mask_max_diff"] == 0.0
+    assert chk["slice1_frame4_5_max_diff"] == 0.0
+    assert chk["distractor_max_diff"] == 0.0
+    assert chk["masked_clip_max_diff"] == 0.0
+    assert chk["marker_mean_rgb_shift"] < 1e-5
+
+    # Static clutter inside frames 0..3 matches frames 4..5 on non-distractor marker slot
+    sid = "clutter_test_01"
+    clip_a = r_cl.render_clip(sid, h=0, b=0, c=1)
+    clip_b = r_cl.render_clip("clutter_test_02", h=0, b=0, c=1)
+    y0, y1, x0, x1 = r_cl.get_layout(sid)["marker_bbox"]
+    # Between frame 3 (observable) and frame 4 (masked slice 1, no marker yet), only gentle temporal wave differs (<= 0.01)
+    bg_diff = float((clip_a[:, 4, y0:y1, x0:x1] - clip_a[:, 3, y0:y1, x0:x1]).abs().max().item())
+    assert bg_diff < 0.02, f"Expected static clutter preserved from frame 3 to 4, got diff={bg_diff}"
+    scene_diff = float((clip_a[:, 2, 64:320, 64:320] - clip_b[:, 2, 64:320, 64:320]).abs().max().item())
+    assert scene_diff > 0.15, f"Expected strong scene-dependent clutter variation, got {scene_diff}"
 

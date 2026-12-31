@@ -9,7 +9,16 @@ Covers P1 Tasks 1-7:
 - Task 7: Ready-to-run pre-GPU gate spec, zero-leakage boundary check, CPU worked example, and readiness charts.
 """
 
+from b2_foundations.locality_renderer import (
+    LocalityB2ClipRenderer,
+    MinorityDistractorB2Renderer,
+    PredictableClutterB2Renderer,
+)
+
 __all__ = [
+    "LocalityB2ClipRenderer",
+    "MinorityDistractorB2Renderer",
+    "PredictableClutterB2Renderer",
     "locality_renderer",
     "task1_toy_pipeline",
     "task2_controlled_experiments",
