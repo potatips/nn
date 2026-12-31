@@ -23,6 +23,7 @@ from b2_pilot.learned_controls import (
     LearnedBottleneckModel,
     PilotTrainConfig,
     TaskOnlySelectorModel,
+    _select_best_threshold_row,
     evaluate_four_cells,
 )
 from b2_pilot.protocol_lock import run_dev_protocol_lock, verify_protocol_lock
@@ -205,3 +206,21 @@ def test_manifest_scene_order_and_delta_pt_row_id_alignment(tmp_path):
     expected_idx = torch.tensor([shuffled_rids.index(rid) for rid in req_rids], dtype=torch.long)
     assert torch.equal(loaded["cand"][:, 0], expected_idx)
     assert torch.allclose(loaded["delta"][:, 0], expected_idx.float())
+
+
+def test_threshold_selection_handles_split_hiu_lou_optima():
+    rows = [
+        {"threshold": 0.00, "LoP_HiU": 90.0, "LoP_LoU": 98.0, "mean_active_k": 7.9},
+        {"threshold": 0.05, "LoP_HiU": 90.0, "LoP_LoU": 97.5, "mean_active_k": 1.2},
+        {"threshold": 0.10, "LoP_HiU": 70.0, "LoP_LoU": 100.0, "mean_active_k": 0.1},
+    ]
+    chosen = _select_best_threshold_row(rows)
+    assert chosen["threshold"] == 0.10
+
+    rows2 = [
+        {"threshold": 0.00, "LoP_HiU": 90.0, "LoP_LoU": 99.5, "mean_active_k": 7.9},
+        {"threshold": 0.05, "LoP_HiU": 89.8, "LoP_LoU": 99.2, "mean_active_k": 1.2},
+        {"threshold": 0.10, "LoP_HiU": 70.0, "LoP_LoU": 100.0, "mean_active_k": 0.1},
+    ]
+    chosen2 = _select_best_threshold_row(rows2)
+    assert chosen2["threshold"] == 0.05

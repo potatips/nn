@@ -695,6 +695,15 @@ def train_all_nine_methods(
     return models
 
 
+def _select_best_threshold_row(rows: Sequence[Dict[str, float]]) -> Dict[str, float]:
+    """Select the highest threshold preserving LoU guardrail and LoP/HiU within 0.5 pts."""
+    best_lop_lou = max(r["LoP_LoU"] for r in rows)
+    guardrail_ok = [r for r in rows if r["LoP_LoU"] >= best_lop_lou - 1.0] or list(rows)
+    best_lop_hiu = max(r["LoP_HiU"] for r in guardrail_ok)
+    feasible = [r for r in guardrail_ok if r["LoP_HiU"] >= best_lop_hiu - 0.5]
+    return max(feasible, key=lambda r: (r["threshold"], -r["mean_active_k"]))
+
+
 def sweep_b2_score_threshold(
     train_data: PilotSplitData,
     dev_data: PilotSplitData,
@@ -744,12 +753,7 @@ def sweep_b2_score_threshold(
         )
         rows.append({"threshold": thr, **evaluate_four_cells(dev_data, out)})
 
-    best_lop_hiu = max(r["LoP_HiU"] for r in rows)
-    best_lop_lou = max(r["LoP_LoU"] for r in rows)
-    feasible = [
-        r for r in rows if r["LoP_HiU"] >= best_lop_hiu - 0.5 and r["LoP_LoU"] >= best_lop_lou - 0.5
-    ]
-    chosen = max(feasible, key=lambda r: (r["threshold"], -r["mean_active_k"]))
+    chosen = _select_best_threshold_row(rows)
     return float(chosen["threshold"]), rows
 
 
