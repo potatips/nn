@@ -14,6 +14,7 @@
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{xcolor}
+\usepackage{graphicx}
 \usepackage{array}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \renewcommand{\arraystretch}{1.22}
@@ -40,7 +41,7 @@
 \title[ICCV 2027 · B2 (Locality Probe)]{B2 · Phân tích Hiện tượng Lan Thông tin \& Tính cục bộ}
 \subtitle{Chẩn đoán theo độ sâu (\texttt{PatchEmbed} -- \texttt{Block 12}) và Kiểm chứng \texttt{Residual-norm Top-8}}
 \author{Quý Toàn · Minh Tuấn · Hoàng Khang}
-\date{24/12/2026}
+\date{31/12/2026}
 
 \begin{document}
 
@@ -592,6 +593,146 @@
         \begin{itemize}
           \item \textbf{Đạt 3/3 chốt:} dự đoán ngữ cảnh tốt ($G = +18.3$), không lan ($55.7\%$), \texttt{ResNorm Top-8} bị đánh lừa ($45.0\%$ vs \texttt{Oracle} $93.3\%$).
           \item Tốc độ trích xuất GPU L4 dừng ở \texttt{Block 3}: chỉ \textbf{$0.011\text{s/clip}$} ($2.6\text{s}$ cho $240$ clip).
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 11: Pilot 1,200/300 Figure 1 (Residual Inversion & Delta_res)
+% ------------------------------------------------------------------
+\begin{frame}{10. Pilot 1,200/300: Đảo chiều Phần dư \& Giám sát Hoán đổi $\Delta_{\text{res}}$}
+  \centering
+  \includegraphics[width=0.96\textwidth,height=0.50\textheight,keepaspectratio]{figures/pilot_fig1_mechanism.png}
+  \vspace{0.15em}
+  \begin{block}{Kết quả trên GPU L4 (1,200 train / 300 dev, khóa cứng test)}
+    \footnotesize
+    \begin{itemize}
+      \item Chuẩn phần dư tại \texttt{Block 3} giữ đảo chiều ổn định trên 300 scene \texttt{dev}: nhóm \texttt{5 Distractor} đạt $12.73$, gấp $2.85\times$ ô marker ($4.47$) và cao hơn ô nền ($5.07$), khiến \texttt{ResNorm Top-8} trượt toàn bộ (\texttt{Recall@8 = 0.0\%}, hạng TB marker $28.8/32$).
+      \item Mục tiêu hoán đổi 2-fold $\Delta_{\text{res}}$ trên 1,200 scene \texttt{train} tập trung vào đúng ô marker ở câu hỏi \texttt{ask\_b (HiU)} ($+0.5077$); ô distractor ($+0.0013$), ô nền ($-0.0015$) và câu hỏi \texttt{ask\_c (LoU)} ($-0.0004$) đều xấp xỉ $0$.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 12: Pilot 1,200/300 Phase 1 Aligned Results (thr = 0.20)
+% ------------------------------------------------------------------
+\begin{frame}{11. Kết quả Pilot 1,200/300 · \texttt{thr = 0.20} (khóa \texttt{test})}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          xbar,
+          bar shift=0pt,
+          width=0.96\linewidth,
+          height=0.70\textheight,
+          bar width=8pt,
+          xmin=40, xmax=115,
+          xtick={40,50,60,70,80,90,100},
+          xlabel={\scriptsize Balanced Accuracy trên \texttt{dev LoP/HiU} (\%)},
+          ytick={0,1,2,3,4,5,6,7,8},
+          yticklabels={Pred-only,ResNorm-8,Task-only,Random-8,Fixed-8,Raw repl.,B2 (dyn-K),B2 (exact-K),Bottleneck},
+          yticklabel style={font=\scriptsize},
+          xticklabel style={font=\scriptsize},
+          xmajorgrids=true,
+          grid style={dashed,gray!30},
+          nodes near coords,
+          nodes near coords style={font=\tiny\bfseries, anchor=west, color=black, xshift=2pt},
+          every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/fixed zerofill,/pgf/number format/precision=1},
+          enlarge y limits=0.10,
+        ]
+          \draw[dashed, gray!70] (axis cs:50,-0.6) -- (axis cs:50,8.6);
+          \addplot[fill=b2slate!80, draw=b2slate] coordinates {(50.0,0) (50.0,1) (63.0,3)};
+          \addplot[fill=b2red!85, draw=b2red] coordinates {(50.0,2)};
+          \addplot[fill=b2orange!85, draw=b2orange] coordinates {(74.7,4)};
+          \addplot[fill=b2purple!80, draw=b2purple] coordinates {(99.3,5) (100.0,8)};
+          \addplot[fill=b2teal!85, draw=b2teal] coordinates {(100.0,6)};
+          \addplot[fill=b2blue!85, draw=b2blue] coordinates {(100.0,7)};
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{3pt}
+      \renewcommand{\arraystretch}{1.12}
+      \begin{tabular}{@{}L{0.46\textwidth}L{0.48\textwidth}@{}}
+        \toprule
+        \textbf{Chỉ số / Kiểm tra trên \texttt{dev}} & \textbf{Kết quả (GĐ1)} \\
+        \midrule
+        \texttt{Gate 13 (Slot-Decoder z$\to$b)} & $100.0\%$ \texttt{PASS} ($[100.0, 100.0]$) \\
+        \texttt{B2 (dyn-K, thr = 0.20)} & $100.0\%$ (\texttt{Mean K = 0.50}: $1.00 / 0.00$) \\
+        \texttt{Task-only / ResNorm-8} & $50.0\% / 50.0\%$ (kém B2 $-50.0$ điểm) \\
+        \texttt{Payload Audit (dev)} & \texttt{normal 100\%}, \texttt{bitmap 50.0\%}, \texttt{perm 50.3\%} (\texttt{clean=True}) \\
+        \texttt{Margin vs strongest} & $+0.00$ (\texttt{Bottleneck 2 KB = 100\%}) \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.25em}
+      \begin{block}{Kết quả Giai đoạn 1 (cấu hình 0.14)}
+        \footnotesize
+        \begin{itemize}
+          \item Đã xử lý xong cảnh báo \texttt{Gate 13} ($100.0\%$) và kéo \texttt{Mean K} về đúng nhu cầu ($1.00$ ô \texttt{HiU}, $0.00$ ô \texttt{LoU}).
+          \item B2 vượt \texttt{Task-only} và \texttt{ResNorm-8} tới $+50.0$ điểm, nhưng vẫn hòa trần với \texttt{Bottleneck 2 KB} và \texttt{Raw repl.} ($99.3\%$).
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+% Slide 13: Dynamic K Threshold Sweep & Phase 2 Summary
+% ------------------------------------------------------------------
+\begin{frame}{12. Ngưỡng Động \& Tổng kết Giai đoạn 2 (khóa \texttt{test})}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[
+          width=0.96\linewidth,
+          height=0.68\textheight,
+          ymin=-0.4, ymax=9.0,
+          ylabel={\scriptsize Số ô chọn TB theo ngưỡng},
+          xlabel={\scriptsize Ngưỡng chọn ô (\texttt{score\_threshold})},
+          xtick={0,1,2,3,4},
+          xticklabels={0.00,0.05,0.10,0.15,0.20},
+          xticklabel style={font=\scriptsize},
+          yticklabel style={font=\scriptsize},
+          ymajorgrids=true,
+          grid style={dashed,gray!30},
+          legend style={at={(0.5,1.14)}, anchor=north, legend columns=2, font=\scriptsize, draw=none},
+        ]
+          \fill[b2green!12] (axis cs:3.65,-0.4) rectangle (axis cs:4.35,9.0);
+          \node[font=\tiny\bfseries, color=b2green, anchor=north east] at (axis cs:4.32,8.75) {\texttt{thr=0.20} (100\%)};
+          \draw[dashed, gray!70] (axis cs:-0.2,1.0) -- (axis cs:4.2,1.0);
+          \addplot[color=b2blue, mark=*, thick] coordinates {(0,7.99) (1,3.28) (2,1.13) (3,1.01) (4,1.00)};
+          \addplot[color=b2orange, mark=square*, thick] coordinates {(0,7.90) (1,0.02) (2,0.00) (3,0.00) (4,0.00)};
+          \legend{\texttt{K(HiU)} (cần $b$), \texttt{K(LoU)} (không cần)}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.50\textwidth}
+      \centering
+      \scriptsize
+      \setlength{\tabcolsep}{3pt}
+      \renewcommand{\arraystretch}{1.12}
+      \begin{tabular}{@{}L{0.40\textwidth}L{0.56\textwidth}@{}}
+        \toprule
+        \textbf{Thử nghiệm GĐ2 (\texttt{Blk 3})} & \textbf{Kết quả đo trên \texttt{dev LoP/HiU}} \\
+        \midrule
+        Nhiễu tĩnh \texttt{2px} ($0.08$--$0.30$) & \texttt{RawAll / B2} đạt $52$--$56\%$ (phá tín hiệu) \\
+        $0.00 / 0.12$ ($400/100$) & \texttt{B2} $98$--$99\%$ vs \texttt{RawRepl} $85\%$ ($+14$ điểm) \\
+        $0.00 / 0.12$ ($1,200/300$) & \texttt{B2 / RawRepl / Btl} cùng $100\%$; \texttt{Gate 13} $52.7\%$ \\
+        \textbf{$0.00 / 0.14$ (chuẩn GĐ1)} & \textbf{\texttt{Gate 13} $100\%$ \texttt{PASS}, \texttt{B2} $100\%$, \texttt{Mean K = 0.50}} \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.25em}
+      \begin{block}{Đề xuất gửi thầy (khóa \texttt{test})}
+        \footnotesize
+        \begin{itemize}
+          \item Giữ cấu hình chuẩn \textbf{\texttt{Block 3 + 5 distractor (0.14) + thr = 0.20}}.
+          \item Xin duyệt 1 trong 2 hướng trước khi mở \texttt{test}: nhấn mạnh chọn ô bằng $\Delta_{\text{res}}$ (thắng \texttt{Task-only} \& \texttt{ResNorm} $+50$ điểm, \texttt{Mean K = 0.50}), hoặc thử nền nhiễu tần số thấp (mảng màu trơn) nếu cần tách $r$ khỏi $z$.
         \end{itemize}
       \end{block}
     \end{column}

@@ -336,7 +336,7 @@ def run_sweep(
         )
 
     print("\n" + "=" * 124)
-    print("BẢNG QUÉT GIAI ĐOẠN 2 (240 train / 80 dev, Block 3 + Predictable Clutter + 5 Distractor, dev LoP/HiU %)")
+    print(f"BẢNG QUÉT GIAI ĐOẠN 2 ({len(tr_scenes)} train / {len(dv_scenes)} dev, Block 3 + Predictable Clutter + 5 Distractor, dev LoP/HiU %)")
     print("Config (cl/mk) | Dst/Mkr Rec8 | GapG | RawAll | ResN | TaskO | RawRepl | Btl(d) | Btl(f) | B2(dyn) MeanK | B2(ex) | B2-Raw | B2-Btl(d)")
     print("-" * 124)
     for r in summary_rows:

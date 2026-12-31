@@ -1,0 +1,219 @@
+{
+  "schema_version": "b2_protocol_lock_v1",
+  "dev_seed": 17,
+  "confirmatory_seeds": [
+    17,
+    43
+  ],
+  "manifest_sha256": "a90e1fff536febab6dc51fed4696e7e4c9340ef0570f13278d20b41be782f1f5",
+  "locked_backbone": {
+    "model_name": "vjepa2_1_vit_base_384",
+    "checkpoint_key": "ema_encoder",
+    "extract_block": 3,
+    "renderer": "MinorityDistractorB2Renderer",
+    "n_distractors": 5
+  },
+  "byte_budget_per_clip": 8196,
+  "strongest_matched_control": "Learned bottleneck",
+  "b2_variant": "dynamic_k",
+  "score_threshold": 0.2,
+  "config": {
+    "num_slots": 32,
+    "k_max": 8,
+    "dim": 128,
+    "task_emb_dim": 16,
+    "allocator_hidden": 128,
+    "decoder_heads": 4,
+    "decoder_ffn": 256,
+    "decoder_layers": 2,
+    "num_tasks": 2,
+    "batch_size": 64,
+    "decoder_lr": 0.0003,
+    "allocator_lr": 0.001,
+    "weight_decay": 0.01,
+    "max_epochs": 30,
+    "patience": 5,
+    "huber_delta": 1.0,
+    "score_threshold": 0.2,
+    "exact_k": false,
+    "bottleneck_mode": "delta_budget",
+    "task_only_tau": 0.5,
+    "task_only_sparsity_weight": 0.02,
+    "device": "cuda"
+  },
+  "dev_metrics_table": {
+    "Predictive-only": {
+      "HiP_HiU": 90.0,
+      "LoP_HiU": 50.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 40.0,
+      "mean_active_k": 0.0,
+      "mean_k_hiu": 0.0,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    "Fixed Top-K": {
+      "HiP_HiU": 90.6667,
+      "LoP_HiU": 74.6667,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 16.0,
+      "mean_active_k": 8.0,
+      "mean_k_hiu": 8.0,
+      "mean_k_lou": 8.0,
+      "byte_budget": 8196.0
+    },
+    "Random Top-K": {
+      "HiP_HiU": 91.3333,
+      "LoP_HiU": 63.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 99.6667,
+      "gap_G": 28.3333,
+      "mean_active_k": 8.0,
+      "mean_k_hiu": 8.0,
+      "mean_k_lou": 8.0,
+      "byte_budget": 8196.0
+    },
+    "Residual-norm Top-K": {
+      "HiP_HiU": 90.0,
+      "LoP_HiU": 50.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 40.0,
+      "mean_active_k": 8.0,
+      "mean_k_hiu": 8.0,
+      "mean_k_lou": 8.0,
+      "byte_budget": 8196.0
+    },
+    "Learned raw repl.": {
+      "HiP_HiU": 99.3333,
+      "LoP_HiU": 99.3333,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.253,
+      "mean_k_hiu": 0.507,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    "Learned bottleneck": {
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.0,
+      "mean_k_hiu": 0.0,
+      "mean_k_lou": 0.0,
+      "byte_budget": 2048.0
+    },
+    "Task-only selector": {
+      "HiP_HiU": 90.0,
+      "LoP_HiU": 50.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 40.0,
+      "mean_active_k": 0.015,
+      "mean_k_hiu": 0.0,
+      "mean_k_lou": 0.03,
+      "byte_budget": 8196.0
+    },
+    "B2 Paired-Swap": {
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.499,
+      "mean_k_hiu": 0.998,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    "Raw-only (all z)": {
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 99.6667,
+      "LoP_LoU": 99.6667,
+      "gap_G": 0.0,
+      "mean_active_k": 0.0,
+      "mean_k_hiu": 0.0,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    "B2 Paired-Swap (exact-K)": {
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 8.0,
+      "mean_k_hiu": 8.0,
+      "mean_k_lou": 8.0,
+      "byte_budget": 8196.0
+    }
+  },
+  "threshold_sweep": [
+    {
+      "threshold": 0.0,
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 99.6667,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.3333,
+      "mean_active_k": 7.944,
+      "mean_k_hiu": 7.99,
+      "mean_k_lou": 7.898,
+      "byte_budget": 8196.0
+    },
+    {
+      "threshold": 0.05,
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 1.649,
+      "mean_k_hiu": 3.277,
+      "mean_k_lou": 0.022,
+      "byte_budget": 8196.0
+    },
+    {
+      "threshold": 0.1,
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.565,
+      "mean_k_hiu": 1.13,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    {
+      "threshold": 0.15,
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.503,
+      "mean_k_hiu": 1.007,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    },
+    {
+      "threshold": 0.2,
+      "HiP_HiU": 100.0,
+      "LoP_HiU": 100.0,
+      "HiP_LoU": 100.0,
+      "LoP_LoU": 100.0,
+      "gap_G": 0.0,
+      "mean_active_k": 0.499,
+      "mean_k_hiu": 0.998,
+      "mean_k_lou": 0.0,
+      "byte_budget": 8196.0
+    }
+  ],
+  "lock_sha256": "ec2cb534d373698d21f6498aa00a84c07835633bd0a1587a331fec196c667131"
+}
