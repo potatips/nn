@@ -75,10 +75,11 @@ def test_io_contracts_supports_minhtuan_and_scene_manifests(tmp_path):
     assert dt["cand"].shape == (2, 4)
     assert torch.allclose(dt["delta"], torch.full((2, 4), 0.4))
 
-    # 2) Real repo grouped manifest['scenes'] schema
+    # 2) Real repo grouped manifest['scenes'] schema (must prefer sorted 'scenes' over unsorted 'rows')
     sc_rows, sha = load_manifest_rows("manifests/b2_grouped_split_1200_300_400.json")
     assert len(sc_rows) == 7600
     assert len(sha) == 64
+    assert [r["scene_id"] for r in sc_rows] == sorted(r["scene_id"] for r in sc_rows)
 
 
 def test_budget_enforcement_and_task_only_ste_gradients():

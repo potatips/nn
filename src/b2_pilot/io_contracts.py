@@ -120,28 +120,8 @@ def load_manifest_rows(manifest_or_path: Union[str, Path, Dict[str, Any]]) -> Tu
         manifest = json.loads(m_path.read_text(encoding="utf-8"))
         sha = str(manifest.get("sha256", compute_sha256_file(m_path)))
 
-    if "rows" in manifest:
-        rows: List[Dict[str, Any]] = []
-        for r in manifest["rows"]:
-            rows.append(
-                {
-                    "row_id": str(r["row_id"]),
-                    "clip_id": str(r["clip_id"]),
-                    "scene_id": str(r["scene_id"]),
-                    "split": str(r["split"]),
-                    "fold": int(r.get("fold", 0)),
-                    "predictability": str(r["predictability"]),
-                    "utility": str(r["utility"]),
-                    "h": int(r["h"]),
-                    "b": int(r["b"]),
-                    "c": int(r["c"]),
-                    "label": int(r["label"]),
-                }
-            )
-        return rows, sha
-
     if "scenes" in manifest:
-        rows = []
+        rows: List[Dict[str, Any]] = []
         for s in sorted(manifest["scenes"], key=lambda x: str(x["scene_id"])):
             sid = str(s["scene_id"])
             sp = str(s["split"])
@@ -165,6 +145,26 @@ def load_manifest_rows(manifest_or_path: Union[str, Path, Dict[str, Any]]) -> Tu
                             "label": b_v if util == "high" else c_v,
                         }
                     )
+        return rows, sha
+
+    if "rows" in manifest:
+        rows = []
+        for r in manifest["rows"]:
+            rows.append(
+                {
+                    "row_id": str(r["row_id"]),
+                    "clip_id": str(r["clip_id"]),
+                    "scene_id": str(r["scene_id"]),
+                    "split": str(r["split"]),
+                    "fold": int(r.get("fold", 0)),
+                    "predictability": str(r["predictability"]),
+                    "utility": str(r["utility"]),
+                    "h": int(r["h"]),
+                    "b": int(r["b"]),
+                    "c": int(r["c"]),
+                    "label": int(r["label"]),
+                }
+            )
         return rows, sha
 
     raise ValueError("Manifest must contain either 'rows' (MinhTuan schema) or 'scenes' (grouped split schema).")
