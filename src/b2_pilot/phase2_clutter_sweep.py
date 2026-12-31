@@ -14,6 +14,8 @@ import numpy as np
 import torch
 
 from b2_foundations.locality_renderer import (
+    LowFreqPredictableBgB2Renderer,
+    MinorityDistractorB2Renderer,
     PredictableClutterB2Renderer,
     verify_locality_renderer_cue_flip,
 )
@@ -237,6 +239,14 @@ def _parse_grid(grid_str: str) -> List[Tuple[float, float]]:
     return pairs
 
 
+def _make_renderer(renderer_kind: str, bg_amp: float, marker_amp: float) -> MinorityDistractorB2Renderer:
+    if renderer_kind == "clutter_2px":
+        return PredictableClutterB2Renderer(n_distractors=5, marker_amp=marker_amp, clutter_amp=bg_amp, base_seed=2027)
+    if renderer_kind == "lowfreq_bg":
+        return LowFreqPredictableBgB2Renderer(n_distractors=5, marker_amp=marker_amp, bg_amp=bg_amp, base_seed=2027)
+    raise ValueError(f"Unsupported renderer_kind={renderer_kind!r}")
+
+
 def run_sweep(
     enc: VJEPA21ViTB16Encoder,
     raw_manifest: Dict[str, Any],
@@ -249,16 +259,17 @@ def run_sweep(
     patience: int,
     seed: int,
     device: torch.device,
+    renderer_kind: str = "clutter_2px",
 ) -> List[Dict[str, Any]]:
     tr_scenes, dv_scenes, manifest_rows = _take_balanced_train_dev(raw_manifest, n_train=n_train, n_dev=n_dev)
     dev_str = str(device)
     thresholds = (0.0, 0.05, 0.10, 0.15, 0.20)
     summary_rows: List[Dict[str, Any]] = []
 
-    print(f"[Phase 2 Sweep] Subset train={len(tr_scenes)} scenes / dev={len(dv_scenes)} scenes (test LOCKED)")
+    print(f"[Phase 2 Sweep · {renderer_kind}] Subset train={len(tr_scenes)} scenes / dev={len(dv_scenes)} scenes (test LOCKED)")
     for cl_amp, mk_amp in grid:
         t0 = time.perf_counter()
-        renderer = PredictableClutterB2Renderer(n_distractors=5, marker_amp=mk_amp, clutter_amp=cl_amp, base_seed=2027)
+        renderer = _make_renderer(renderer_kind, bg_amp=cl_amp, marker_amp=mk_amp)
         cue_chk = verify_locality_renderer_cue_flip(renderer, n_pairs=4, mask_patch_bounds=MASK_PATCH_BOUNDS)
         assert cue_chk["outside_mask_max_diff"] == 0.0 and cue_chk["masked_clip_max_diff"] == 0.0
 
@@ -367,17 +378,16 @@ def run_full_phase2(
     patience: int,
     seed: int,
     device: torch.device,
+    renderer_kind: str = "clutter_2px",
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     tr_scenes, dv_scenes, manifest_rows = _take_balanced_train_dev(raw_manifest, n_train=1200, n_dev=300)
     manifest_sha = str(raw_manifest.get("sha256", ""))
     dev_str = str(device)
 
-    renderer = PredictableClutterB2Renderer(
-        n_distractors=5, marker_amp=marker_amp, clutter_amp=clutter_amp, base_seed=2027
-    )
+    renderer = _make_renderer(renderer_kind, bg_amp=clutter_amp, marker_amp=marker_amp)
     cue_chk = verify_locality_renderer_cue_flip(renderer, n_pairs=8, mask_patch_bounds=MASK_PATCH_BOUNDS)
-    print(f"[Phase 2 Full] clutter={clutter_amp:.2f}, marker={marker_amp:.2f} | cue_flip={cue_chk}")
+    print(f"[Phase 2 Full · {renderer_kind}] bg/clutter={clutter_amp:.2f}, marker={marker_amp:.2f} | cue_flip={cue_chk}")
 
     tr_data, dv_data, pca_ridge, tr_feats, dv_feats = _encode_aligned_splits(
         enc, renderer, tr_scenes, dv_scenes, manifest_rows, batch_enc, device
@@ -386,7 +396,7 @@ def run_full_phase2(
     meta = {
         "backbone": "vjepa2_1_vit_base_384",
         "extract_layer": "block_03",
-        "renderer": "PredictableClutterB2Renderer",
+        "renderer": type(renderer).__name__,
         "clutter_amp": clutter_amp,
         "marker_amp": marker_amp,
         "n_distractors": 5,
@@ -486,6 +496,7 @@ def run_full_phase2(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Phase 2 Predictable Clutter sweep and full train+dev validation.")
     ap.add_argument("--stage", choices=("sweep", "full"), required=True)
+    ap.add_argument("--renderer", choices=("clutter_2px", "lowfreq_bg"), default="clutter_2px")
     ap.add_argument("--manifest", default="manifests/b2_grouped_split_1200_300_400.json")
     ap.add_argument("--checkpoint", default="/content/nn/data/vjepa2_1_vitb_dist_vitG_384.pt")
     ap.add_argument("--out-dir", default="/content/nn/data/b2_pilot_phase2_cache")
@@ -519,6 +530,7 @@ def main() -> None:
             patience=args.patience,
             seed=args.seed,
             device=device,
+            renderer_kind=args.renderer,
         )
     else:
         run_full_phase2(
@@ -532,6 +544,7 @@ def main() -> None:
             patience=args.patience,
             seed=args.seed,
             device=device,
+            renderer_kind=args.renderer,
         )
 
 

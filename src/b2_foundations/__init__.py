@@ -11,12 +11,14 @@ Covers P1 Tasks 1-7:
 
 from b2_foundations.locality_renderer import (
     LocalityB2ClipRenderer,
+    LowFreqPredictableBgB2Renderer,
     MinorityDistractorB2Renderer,
     PredictableClutterB2Renderer,
 )
 
 __all__ = [
     "LocalityB2ClipRenderer",
+    "LowFreqPredictableBgB2Renderer",
     "MinorityDistractorB2Renderer",
     "PredictableClutterB2Renderer",
     "locality_renderer",

@@ -12,6 +12,7 @@ import torch
 
 from b2_foundations.locality_renderer import (
     LocalityB2ClipRenderer,
+    LowFreqPredictableBgB2Renderer,
     MinorityDistractorB2Renderer,
     PredictableClutterB2Renderer,
     verify_locality_renderer_cue_flip,
@@ -277,4 +278,23 @@ def test_predictable_clutter_renderer_isolation_and_temporal_consistency():
     assert bg_diff < 0.02, f"Expected static clutter preserved from frame 3 to 4, got diff={bg_diff}"
     scene_diff = float((clip_a[:, 2, 64:320, 64:320] - clip_b[:, 2, 64:320, 64:320]).abs().max().item())
     assert scene_diff > 0.15, f"Expected strong scene-dependent clutter variation, got {scene_diff}"
+
+
+def test_lowfreq_predictable_bg_renderer_isolation_and_range():
+    r_lf = LowFreqPredictableBgB2Renderer(n_distractors=5, marker_amp=0.09, bg_amp=0.26, base_seed=2027)
+    chk = verify_locality_renderer_cue_flip(r_lf, n_pairs=6)
+    assert chk["outside_mask_max_diff"] == 0.0
+    assert chk["slice1_frame4_5_max_diff"] == 0.0
+    assert chk["distractor_max_diff"] == 0.0
+    assert chk["masked_clip_max_diff"] == 0.0
+    assert chk["marker_mean_rgb_shift"] < 1e-5
+
+    sid = "lowfreq_test_01"
+    clip_a = r_lf.render_clip(sid, h=0, b=0, c=1)
+    clip_b = r_lf.render_clip("lowfreq_test_02", h=0, b=0, c=1)
+    y0, y1, x0, x1 = r_lf.get_layout(sid)["marker_bbox"]
+    bg_diff = float((clip_a[:, 4, y0:y1, x0:x1] - clip_a[:, 3, y0:y1, x0:x1]).abs().max().item())
+    assert bg_diff < 0.02, f"Expected static low-freq bg preserved from frame 3 to 4, got {bg_diff}"
+    scene_diff = float((clip_a[:, 2] - clip_b[:, 2]).abs().max().item())
+    assert scene_diff > 0.15, f"Expected strong scene-wide bg variation, got {scene_diff}"
 

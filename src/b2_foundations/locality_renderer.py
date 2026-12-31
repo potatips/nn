@@ -437,6 +437,109 @@ class PredictableClutterB2Renderer(MinorityDistractorB2Renderer):
         return torch.from_numpy(np.clip(clip, 0.0, 1.0))
 
 
+class LowFreqPredictableBgB2Renderer(MinorityDistractorB2Renderer):
+    """Block 3 + 5 distractor renderer with strong smooth scene-wide low-frequency background.
+
+    Each scene samples per-channel DC shifts and smooth low-frequency spatial sine waves visible
+    across both outer unmasked borders (`0:64`, `320:384`) and unmasked frames (`0..3`),
+    so `FrozenPCARidgePredictor` can predict and subtract the background in `r = z - p`,
+    while raw `z` retains large predictable background variance.
+    """
+
+    def __init__(
+        self,
+        n_distractors: int = 5,
+        marker_amp: float = 0.09,
+        bg_amp: float = 0.24,
+        base_seed: int = 2027,
+    ):
+        super().__init__(n_distractors=n_distractors, marker_amp=marker_amp, base_seed=base_seed)
+        if not (0.0 <= bg_amp <= 0.32):
+            raise ValueError(f"bg_amp must be in [0.0, 0.32], got {bg_amp}")
+        if not (0.0 < marker_amp <= 0.16):
+            raise ValueError(f"marker_amp must be in (0.0, 0.16], got {marker_amp}")
+        self.bg_amp = float(bg_amp)
+
+    def _build_lowfreq_base(self, scene_id: Union[int, str]) -> np.ndarray:
+        rng_bg = np.random.default_rng(_scene_seed(scene_id, self.base_seed) + 5209)
+        yy = np.linspace(0.0, 1.0, self.height, dtype=np.float32)[:, None]
+        xx = np.linspace(0.0, 1.0, self.width, dtype=np.float32)[None, :]
+        freqs = np.array([-2.0, -1.5, -1.0, 1.0, 1.5, 2.0], dtype=np.float32)
+
+        channels = []
+        for _ in range(3):
+            dc = float(rng_bg.uniform(-0.55, 0.55)) * self.bg_amp
+            fx = float(rng_bg.choice(freqs))
+            fy = float(rng_bg.choice(freqs))
+            phase = float(rng_bg.uniform(0.0, 2.0 * math.pi))
+            amp = float(rng_bg.uniform(0.30, 0.45)) * self.bg_amp
+            ch = 0.50 + dc + amp * np.sin(2.0 * math.pi * (fx * xx + fy * yy) + phase)
+            channels.append(ch.astype(np.float32))
+        return np.stack(channels, axis=0)
+
+    def render_clip(self, scene_id: Union[int, str], h: int, b: int, c: int) -> torch.Tensor:
+        if h not in (0, 1) or b not in (0, 1) or c not in (0, 1):
+            raise ValueError(f"Expected binary (h, b, c) in {{0, 1}}, got {(h, b, c)}")
+
+        layout = self.get_layout(scene_id)
+        base_rgb = self._build_lowfreq_base(scene_id)
+
+        clip = np.zeros((3, self.frames, self.height, self.width), dtype=np.float32)
+        for t in range(self.frames):
+            tf = float(t) / max(1, self.frames - 1)
+            frame = base_rgb.copy()
+            frame[0] += 0.008 * math.sin(2.0 * math.pi * tf)
+            frame[1] += 0.008 * math.cos(2.0 * math.pi * tf)
+            if h == 0:
+                frame[:, 8:56, 8:56] = np.array([0.08, 0.78, 0.94], dtype=np.float32)[:, None, None]
+                frame[:, 26:38, 14:50] = np.array([0.04, 0.18, 0.34], dtype=np.float32)[:, None, None]
+            else:
+                frame[:, 8:56, 8:56] = np.array([0.96, 0.58, 0.08], dtype=np.float32)[:, None, None]
+                frame[:, 14:50, 26:38] = np.array([0.38, 0.14, 0.02], dtype=np.float32)[:, None, None]
+            if c == 0:
+                frame[:, 328:376, 328:376] = np.array([0.10, 0.86, 0.34], dtype=np.float32)[:, None, None]
+                frame[:, 340:364, 340:364] = np.array([0.04, 0.28, 0.12], dtype=np.float32)[:, None, None]
+            else:
+                frame[:, 328:376, 328:376] = np.array([0.92, 0.16, 0.80], dtype=np.float32)[:, None, None]
+                frame[:, 346:358, 334:370] = np.array([0.98, 0.92, 0.96], dtype=np.float32)[:, None, None]
+                frame[:, 334:370, 346:358] = np.array([0.98, 0.92, 0.96], dtype=np.float32)[:, None, None]
+            clip[:, t] = frame
+
+        rng_d = np.random.default_rng(_scene_seed(scene_id, self.base_seed) + 3571)
+        t_start = self.frames - self.mask_frames
+        for dpr, dpc in layout["distractor_rcs"]:
+            sy0, sy1, sx0, sx1 = self._slot_bounds(dpr, dpc)
+            phase = float(rng_d.uniform(0.0, 2.0 * math.pi))
+            mode_pat = int(rng_d.integers(0, 3))
+            for t in range(t_start, self.frames):
+                ltf = float(t - t_start) / max(1, self.mask_frames - 1)
+                cy = sy0 + 32 + int(round(6.0 * math.sin(2.0 * math.pi * ltf + phase)))
+                cx = sx0 + 32 + int(round(6.0 * math.cos(2.0 * math.pi * ltf + phase)))
+                by0, by1 = max(sy0 + 2, cy - 24), min(sy1 - 2, cy + 24)
+                bx0, bx1 = max(sx0 + 2, cx - 24), min(sx1 - 2, cx + 24)
+                col1 = rng_d.uniform(0.0, 1.0, size=(3, 1, 1)).astype(np.float32)
+                col1[int(rng_d.integers(0, 3))] = 0.98
+                col1[int(rng_d.integers(0, 3))] = 0.02
+                col2 = 1.0 - col1
+                clip[:, t, by0:by1, bx0:bx1] = col1
+                if mode_pat == 0:
+                    clip[:, t, by0:by1:3, bx0:bx1] = col2
+                elif mode_pat == 1:
+                    clip[:, t, by0:by1, bx0:bx1:3] = col2
+                else:
+                    clip[:, t, by0:by1:4, bx0:bx1:4] = col2
+
+        my0, my1, mx0, mx1 = layout["marker_bbox"]
+        grid_idx = np.arange(16)
+        stripe = ((grid_idx // 2) % 2).astype(np.float32) * 2.0 - 1.0
+        pat = np.broadcast_to(stripe[:, None] if b == 0 else stripe[None, :], (16, 16))
+        for t in (6, 7):
+            patch_bg = clip[:, t, my0:my1, mx0:mx1]
+            clip[:, t, my0:my1, mx0:mx1] = np.clip(patch_bg + self.marker_amp * pat[None, :, :], 0.0, 1.0)
+
+        return torch.from_numpy(np.clip(clip, 0.0, 1.0))
+
+
 def verify_locality_renderer_cue_flip(
     renderer: LocalityB2ClipRenderer,
     n_pairs: int = 8,
